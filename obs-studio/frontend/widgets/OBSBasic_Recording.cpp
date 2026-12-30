@@ -349,7 +349,7 @@ void OBSBasic::RecordingStart()
 #ifdef __ANDROID__
 	if (live2d::recordingWithFace()) {
 		auto *monitor = new QTimer(this);
-		connect(monitor, &QTimer::timeout, this, [this, monitor, session = outputHandler->recordingSession,
+		connect(monitor, &QTimer::timeout, this, [this, monitor, session = outputHandler->recordingSession.load(),
 							       announced = false, reportedFailure = false]() mutable {
 			if (!outputHandler || outputHandler->recordingSession != session || !live2d::recordingWithFace()) {
 				monitor->deleteLater();
