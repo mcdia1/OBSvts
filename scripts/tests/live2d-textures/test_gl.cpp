@@ -1,21 +1,58 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "Live2DTexture.hpp"
 #include <EGL/egl.h>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <cassert>
 #include <cstdio>
 
 // No competing graphics owner in this single-threaded test.
 static bool held = true;
+static int releases = 0;
 void obs_leave_graphics()
 {
 	assert(held);
 	held = false;
+	++releases;
 }
 void obs_enter_graphics()
 {
 	assert(!held);
 	held = true;
+}
+
+// Generate the 8K files a row at a time to keep test memory below the cost
+// of another resident texture. The last pixel exercises edge and alpha handling.
+static void makePng(const live2d::Texture &t, int green, bool interlaced)
+{
+	auto *file = fopen(QFile::encodeName(t.path).constData(), "wb");
+	assert(file);
+	auto *png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+	assert(png);
+	auto *info = png_create_info_struct(png);
+	assert(info);
+	png_init_io(png, file);
+	png_set_compression_level(png, 1);
+	png_set_filter(png, 0, PNG_FILTER_NONE);
+	png_set_IHDR(png, info, t.width, t.height, 8, PNG_COLOR_TYPE_RGBA,
+		     interlaced ? PNG_INTERLACE_ADAM7 : PNG_INTERLACE_NONE, 0, 0);
+	png_write_info(png, info);
+	const auto passes = png_set_interlace_handling(png);
+	QByteArray row(t.width * 4, 0);
+	auto *data = reinterpret_cast<uchar *>(row.data());
+	auto *last = data + (t.width - 1) * 4;
+	last[0] = 255;
+	last[1] = green;
+	last[3] = 128;
+	for (int pass = 0; pass < passes; ++pass) {
+		for (int y = 0; y < t.height; ++y) {
+			last[2] = y % 2 ? 0 : 255;
+			png_write_row(png, data);
+		}
+	}
+	png_write_end(png, nullptr);
+	png_destroy_write_struct(&png, &info);
+	fclose(file);
 }
 
 int main()
@@ -43,28 +80,22 @@ int main()
 	glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
 	glPixelStorei(GL_UNPACK_SKIP_PIXELS, 1);
 	QList<GLuint> names;
-	const QSize sizes[] = {{2048, 2048}, {4096, 2048}, {4096, 4096}, {4096, 4096}, {4097, 4096}};
-	for (int i = 0; i < 5; ++i) {
+	for (auto size : {QSize(4095, 4096), QSize(8192, 4095), QSize(8193, 8192), QSize(4096, 8193)}) {
+		assert(!uploadTexture({{}, size.width(), size.height()}, names).isEmpty());
+		assert(held && names.isEmpty() && releases == 0);
+	}
+	const QSize sizes[] = {{4096, 4096}, {8192, 4097}, {8192, 8192}, {8192, 8192}};
+	for (int i = 0; i < 4; ++i) {
 		auto size = sizes[i];
 		Texture t{dir.filePath(QStringLiteral("贴图 %1.png").arg(i)), size.width(), size.height()};
-		{
-			QImage image(size, QImage::Format_RGBA8888);
-			image.fill(Qt::transparent);
-			for (int y = 0; y < t.height; ++y) {
-				image.setPixelColor(t.width - 1, y, QColor(255, i * 40, 0, 128));
-			}
-			assert(image.save(t.path, "PNG"));
-		}
+		makePng(t, i * 40, i == 0);
+		const auto before = releases;
 		auto error = uploadTexture(t, names);
 		assert(held);
-		if (t.width > 4096) {
-			assert(!error.isEmpty() && names.size() == 2);
-			break;
-		}
 		if (!error.isEmpty()) {
 			fprintf(stderr, "%s\n", qUtf8Printable(error));
 		}
-		assert(error.isEmpty());
+		assert(error.isEmpty() && releases - before > 1);
 		GLint value, viewport[4];
 		glGetIntegerv(GL_VIEWPORT, viewport);
 		assert(viewport[0] == 5 && viewport[1] == 6 && viewport[2] == 99 && viewport[3] == 55);
@@ -88,9 +119,17 @@ int main()
 			glReadPixels(t.width - 2, t.height - 1, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 			assert(glGetError() == GL_NO_ERROR);
 			assert(pixels[3] == 0 && pixels[4] == 128 && pixels[5] == (i + 1 - names.size() + j) * 20 &&
-			       pixels[6] == 0 && pixels[7] == 128);
+			       pixels[6] == (t.height % 2 ? 128 : 0) && pixels[7] == 128);
 		}
 		printf("Verified %d x %d, %d resident texture(s)\n", t.width, t.height, int(names.size()));
+		if (i == 0) {
+			// Simulate the file being replaced after directory validation.
+			auto changed = t;
+			++changed.width;
+			assert(!uploadTexture(changed, names).isEmpty() && held && names.size() == 1);
+			assert(QFile::resize(t.path, QFileInfo(t.path).size() - 12));
+			assert(!uploadTexture(t, names).isEmpty() && held && names.size() == 2);
+		}
 		if (i < 2) {
 			glDeleteTextures(names.size(), names.constData());
 			names.clear();
@@ -101,5 +140,5 @@ int main()
 	assert(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
 	assert(eglDestroyContext(display, context));
 	assert(eglTerminate(display));
-	puts("PASS original-size GLES upload, state restore, premultiplication and 4097 rejection");
+	puts("PASS original-size GLES upload, state restore, premultiplication and 4096–8192 boundaries");
 }

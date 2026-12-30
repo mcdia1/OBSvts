@@ -12,7 +12,6 @@
 namespace live2d {
 namespace {
 
-constexpr int maxTextureSide = 4096;
 constexpr qint64 maxManifestBytes = 4 * 1024 * 1024;
 const QString manifestSuffix = QStringLiteral(".model3.json");
 const QString coreSuffix = QStringLiteral(".moc3");
@@ -86,13 +85,19 @@ void readTexture(Model &model, const QString &reference)
 	const auto width = qFromBigEndian<quint32>(header.constData() + 16);
 	const auto height = qFromBigEndian<quint32>(header.constData() + 20);
 	if (!width || !height || width > INT_MAX || height > INT_MAX) {
-		model.errors << label + QStringLiteral("无效的 PNG 尺寸：") + texture.path;
+		model.errors << label + QStringLiteral("无效的 PNG 尺寸 %1×%2：").arg(width).arg(height) + texture.path;
 		return;
 	}
 	texture.width = static_cast<int>(width);
 	texture.height = static_cast<int>(height);
-	if (width > maxTextureSide || height > maxTextureSide)
-		model.errors << label + QStringLiteral("%1×%2 超出 4096×4096 上限：").arg(width).arg(height) + texture.path;
+	if (!supportedTextureSize(texture.width, texture.height)) {
+		const auto message = QStringLiteral("%1×%2，宽和高均须在 %3 至 %4 像素之间：")
+					     .arg(width)
+					     .arg(height)
+					     .arg(minTextureSide)
+					     .arg(maxTextureSide);
+		model.errors << label + message + texture.path;
+	}
 }
 
 void validateResources(Model &model, const QJsonObject &refs)

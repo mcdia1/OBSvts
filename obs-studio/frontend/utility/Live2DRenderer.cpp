@@ -151,8 +151,8 @@ void registerSource()
 			},
 			nullptr);
 		const char *hint = cubismAvailable()
-			? "选择模型后点击「应用模型」，所有场景的 Live2D 来源会同步更新。"
-			: "此版本未包含 Cubism Core，无法显示真实模型。可选择「透明测试图」并点击「应用模型」检查画面。";
+			? "选择模型后点击「确认应用」，所有场景的 Live2D 来源会同步更新。"
+			: "此版本未包含 Cubism Core，无法显示真实模型。可选择「透明测试图」并点击「确认应用」检查画面。";
 		obs_properties_add_text(props, "model_hint", hint, OBS_TEXT_INFO);
 		return props;
 	};
@@ -181,6 +181,18 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 	if (request != generation) {
 		return out;
 	}
+#ifdef __ANDROID__
+	if (!marker && cubismAvailable()) {
+		const auto budget = textureBudget();
+		const auto bytes = model.textureBytes();
+		if (budget >= 0 && bytes > budget) {
+			out.error = QStringLiteral("内存不足，贴图需 %1 MiB，可用约 %2 MiB。请关闭其他应用或使用较小贴图。")
+					    .arg((bytes + 1048575) / 1048576)
+					    .arg(budget / 1048576);
+			return out;
+		}
+	}
+#endif
 	const int size = balanced ? canvas : 512;
 	Graphics lock;
 	if (request != generation) {
@@ -234,6 +246,12 @@ bool apply(unsigned request, const QStringList &bindings, int expression)
 	current = std::move(candidate);
 	renderedSession = 0;
 	return true;
+}
+
+bool hasAvatar()
+{
+	Graphics lock;
+	return current != nullptr;
 }
 
 bool hasModel()

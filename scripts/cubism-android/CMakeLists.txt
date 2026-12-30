@@ -36,5 +36,5 @@ add_library(obs_cubism SHARED entry.cpp "${utility}/Live2DCubism.cpp" "${utility
 target_include_directories(obs_cubism PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${obs}/libobs" "${utility}")
 target_include_directories(obs_cubism SYSTEM PRIVATE "${qt}" "${qt}/QtCore" "${qt}/QtGui" "$ENV{SIMDE_INCLUDE}")
 target_compile_definitions(obs_cubism PRIVATE OBS_CUBISM QT_ENABLE_STRICT_MODE_UP_TO=0xFF0000 QT_NO_DEBUG)
-target_link_libraries(obs_cubism PRIVATE Framework "${sdk}/Core/lib/android/arm64-v8a/libLive2DCubismCore.a" "${libs}/liblibobs.so" "${libs}/libQt6Gui_arm64-v8a.so" "${libs}/libQt6Core_arm64-v8a.so" GLESv3 log)
+target_link_libraries(obs_cubism PRIVATE Framework "${sdk}/Core/lib/android/arm64-v8a/libLive2DCubismCore.a" "${libs}/liblibobs.so" "${libs}/libQt6Gui_arm64-v8a.so" "${libs}/libQt6Core_arm64-v8a.so" "$ENV{QT_ANDROID}/lib/libQt6BundledLibpng_arm64-v8a.a" z GLESv3 log)
 target_link_options(obs_cubism PRIVATE "-Wl,--exclude-libs,ALL" "-Wl,-z,max-page-size=16384" "-Wl,--no-undefined" "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map" "-Wl,-s")

@@ -19,6 +19,25 @@ QString filesDir()
 	return file.isValid() ? file.callObjectMethod("getAbsolutePath", "()Ljava/lang/String;").toString() : QString();
 }
 
+// Android GPUs share physical memory with the rest of the system. Leave the
+// system's low-memory threshold intact while the old model is still live.
+qint64 textureBudget()
+{
+	auto context = obsAndroidAppContext();
+	if (!context.isValid())
+		return -1;
+	auto service = QJniObject::fromString(QStringLiteral("activity"));
+	auto manager = context.callObjectMethod("getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;",
+						service.object<jstring>());
+	QJniObject info("android/app/ActivityManager$MemoryInfo");
+	if (!manager.isValid() || !info.isValid())
+		return -1;
+	manager.callMethod<void>("getMemoryInfo", "(Landroid/app/ActivityManager$MemoryInfo;)V", info.object());
+	const auto available = info.getField<jlong>("availMem");
+	const auto threshold = info.getField<jlong>("threshold");
+	return available > 0 ? qMax<qint64>(0, available - threshold) : -1;
+}
+
 qint64 sessionId()
 {
 	return QJniObject::callStaticMethod<jlong>(capture, "sessionId", "()J");

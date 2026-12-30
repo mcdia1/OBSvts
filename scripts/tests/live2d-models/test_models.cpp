@@ -102,9 +102,9 @@ static void layout()
 	const auto missing = reload();
 	assert(!missing.valid() && missing.textures.size() == 2);
 	assert(missing.errors.first().contains("[1]") && missing.errors.first().contains(folder + atlas1));
-	writeFile(folder + "textures/high/a.png", pngHeader(4096, 2048));
+	writeFile(folder + "textures/high/a.png", pngHeader(8192, 4096));
 	writeFile(primary, manifest(core, {"textures/high/a.png"}));
-	assert(reload().valid() && reload().maxHeight() == 2048);
+	assert(reload().valid() && reload().maxWidth() == 8192 && reload().maxHeight() == 4096);
 	writeFile(folder + "a.model3.json", manifest("./" + core, {atlas0}));
 	writeFile(folder + "alt/options.model3.json", manifest("../" + core, {"../" + atlas0}));
 	writeFile(folder + "额外.moc3", "MOC3");
@@ -129,23 +129,53 @@ static void sizeLimits()
 		writeFile(folder + "a.png", pngHeader(width, height));
 		const auto model = scan(tmp.path()).models.first();
 		assert(model.valid() == expected);
-		if (width && height) {
+		assert(revalidate(tmp.path(), model.relativePath, model.relativeCore).valid() == expected);
+		if (width && height)
 			assert(model.maxWidth() == width && model.maxHeight() == height);
-			if (!expected)
-				assert(model.errors.first().contains("4097") && model.errors.first().contains("a.png"));
+		if (!expected) {
+			const auto error = model.errors.first();
+			assert(error.contains(QStringLiteral("%1×%2").arg(width).arg(height)));
+			assert(error.contains(folder + "a.png"));
+			if (width && height)
+				assert(error.contains("4096") && error.contains("8192"));
 		}
 	};
-	check(2048, 2048, true);
-	check(4096, 2048, true);
 	check(4096, 4096, true);
-	check(4097, 4096, false);
-	check(2048, 4097, false);
-	check(0, 2048, false);
+	check(4096, 8192, true);
+	check(8192, 4096, true);
+	check(5000, 7001, true);
+	check(8192, 8192, true);
+	check(4095, 4096, false);
+	check(8192, 4095, false);
+	check(8193, 8192, false);
+	check(4096, 8193, false);
+	check(0, 4096, false);
 	writeFile(folder + "a.png", "not a PNG");
 	assert(!scan(tmp.path()).models.first().valid());
-	writeFile(folder + "a.png", pngHeader(32, 32));
+	writeFile(folder + "a.png", pngHeader(4096, 4096));
 	writeFile(folder + "core.moc3", "junk");
 	assert(!scan(tmp.path()).models.first().valid());
+}
+
+static void mixedSizes()
+{
+	QTemporaryDir tmp;
+	const auto folder = tmp.path() + "/Live2DModels/demo/";
+	writeFile(folder + "core.moc3", "MOC3");
+	writeFile(folder + "core.model3.json", manifest("core.moc3", {"a.png", "b.png", "c.png"}));
+	writeFile(folder + "a.png", pngHeader(8192, 8192));
+	writeFile(folder + "b.png", pngHeader(4096, 4096));
+	writeFile(folder + "c.png", pngHeader(6144, 8192));
+	const auto model = scan(tmp.path()).models.first();
+	assert(model.valid() && model.textures.size() == 3);
+	// The largest atlas still fits. A smaller invalid slot must block the whole candidate.
+	writeFile(folder + "b.png", pngHeader(2048, 4096));
+	const auto invalid = scan(tmp.path()).models.first();
+	assert(!invalid.valid() && invalid.maxWidth() == 8192 && invalid.maxHeight() == 8192);
+	assert(invalid.errors.size() == 1 && invalid.errors.first().contains("[1]"));
+	assert(invalid.errors.first().contains("2048×4096") && invalid.errors.first().contains(folder + "b.png"));
+	const auto restored = revalidate(tmp.path(), model.relativePath, model.relativeCore);
+	assert(!restored.valid() && restored.errors == invalid.errors);
 }
 
 static void containment()
@@ -156,8 +186,8 @@ static void containment()
 	const auto sibling = files + "/Live2DModels/demo2/";
 	const auto path = folder + "core.model3.json";
 	writeFile(folder + "core.moc3", "MOC3");
-	writeFile(folder + "a.png", pngHeader(2048, 2048));
-	writeFile(sibling + "a.png", pngHeader(2048, 2048));
+	writeFile(folder + "a.png", pngHeader(4096, 4096));
+	writeFile(sibling + "a.png", pngHeader(4096, 4096));
 	assert(QFile::link(sibling, folder + "linked"));
 	assert(QFile::link(sibling + "a.png", folder + "file.png"));
 	const QStringList unsafe{"../demo2/a.png", sibling + "a.png", "linked/a.png", "file.png", ":/resource",
@@ -189,6 +219,7 @@ int main(int argc, char **argv)
 	storage();
 	layout();
 	sizeLimits();
+	mixedSizes();
 	containment();
 	std::puts("PASS Live2D catalog: storage, layout, selection, dimensions, containment");
 }

@@ -10,6 +10,8 @@
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QDialog>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QLabel>
 #include <QFormLayout>
 #include <QPushButton>
@@ -144,6 +146,7 @@ int main(int argc, char **argv)
 	qputenv("XDG_CONFIG_HOME", root.toUtf8());
 	QApplication app(argc, argv);
 	QWidget main;
+	main.resize(720, 320);
 	QHBoxLayout sidebar(&main);
 	auto *pages = new QListWidget;
 	pages->addItem("常规");
@@ -186,7 +189,16 @@ int main(int argc, char **argv)
 			}
 			abort();
 		};
-		auto *apply = get("应用模型");
+		auto *apply = get("确认应用");
+		auto *area = modal->findChild<QScrollArea *>();
+		auto *status = modal->findChild<QLabel *>("live2dStatus");
+		assert(area && area->verticalScrollBar()->maximum() > 0);
+		assert(status && status->isVisible() && !area->isAncestorOf(status));
+		for (auto *action : {get("返回"), get("添加到当前场景"), apply}) {
+			assert(action->isVisible() && !area->isAncestorOf(action));
+			assert(modal->rect().contains(action->geometry()));
+			assert(action->geometry().top() > area->geometry().bottom());
+		}
 		if (phase == 0) {
 			bool scanned = false;
 			for (auto l : modal->findChildren<QLabel *>()) {
@@ -195,12 +207,15 @@ int main(int argc, char **argv)
 			if (!scanned) {
 				return;
 			}
-			assert(!apply->isEnabled());
+			assert(!apply->isEnabled() && !get("添加到当前场景")->isEnabled());
 			get("透明测试图")->click();
 			phase++;
 		} else if (phase == 1 && apply->isEnabled()) {
 			assert(live == 1);
+			area->verticalScrollBar()->setValue(area->verticalScrollBar()->maximum());
+			assert(!get("添加到当前场景")->isEnabled());
 			apply->click();
+			assert(status->text().contains("已应用") && !apply->isEnabled());
 			assert(get("添加到当前场景")->isEnabled());
 			get("返回")->click();
 			phase++;
@@ -208,7 +223,7 @@ int main(int argc, char **argv)
 			get("透明测试图")->click();
 			phase++;
 		} else if (phase == 3 && apply->isEnabled()) {
-			assert(live == 2);
+			assert(live == 2 && !get("添加到当前场景")->isEnabled());
 			get("返回")->click();
 			phase++;
 		}

@@ -130,7 +130,7 @@ template<typename Job, typename Callback> void run(QWidget *parent, Job job, Cal
 }
 
 class Picker final : public QDialog {
-	QLabel *location, *feedback, *camera;
+	QLabel *location, *feedback, *camera, *status;
 	QListWidget *list;
 	QPushButton *commit, *add, *diagnose, *calibrate, *copyPath;
 	QCheckBox *track, *balanced, *gpu;
@@ -143,6 +143,23 @@ class Picker final : public QDialog {
 	unsigned request = 0;
 	bool test = false;
 	qint64 ownCapture = 0;
+
+	void message(const QString &text)
+	{
+		feedback->setText(text);
+		status->setText(text.section('\n', 0, 0));
+	}
+
+	QString itemText(const Model &m, bool active) const
+	{
+		return QStringLiteral("%1  %2%3\n%4 · %5 张贴图 · 最大 %6 × %7")
+			.arg(m.name, QFileInfo(m.corePath).fileName(),
+			     active ? QStringLiteral("  ✓ 使用中") : m.valid() ? QString() : QStringLiteral("  ⚠"))
+			.arg(QFileInfo(m.manifestPath).fileName())
+			.arg(m.textures.size())
+			.arg(m.maxWidth())
+			.arg(m.maxHeight());
+	}
 
 	void resetPreview()
 	{
@@ -164,10 +181,11 @@ class Picker final : public QDialog {
 		resetPreview();
 		selected = {};
 		test = false;
+		add->setEnabled(hasAvatar());
 		list->clear();
 		copyPath->setEnabled(false);
 		location->clear();
-		feedback->setText(QStringLiteral("正在扫描…"));
+		message(QStringLiteral("正在扫描…"));
 		const auto dir = filesDir();
 		const auto ticket = ++scanEpoch;
 		run(
@@ -188,15 +206,7 @@ class Picker final : public QDialog {
 					bool active = !path.isEmpty() && m.relativePath == path &&
 						      m.relativeCore == core && m.valid() && loaded;
 					matched |= active;
-					list->addItem(QStringLiteral("%1  %2%3\n%4 · %5 张贴图 · %6 × %7")
-							      .arg(m.name, QFileInfo(m.corePath).fileName(),
-								   active      ? QStringLiteral("  ✓ 使用中")
-								   : m.valid() ? QString()
-									       : QStringLiteral("  ⚠"))
-							      .arg(QFileInfo(m.manifestPath).fileName())
-							      .arg(m.textures.size())
-							      .arg(m.maxWidth())
-							      .arg(m.maxHeight()));
+					list->addItem(itemText(m, active));
 				}
 				QString result = data.error;
 				if (result.isEmpty() && !path.isEmpty() && !matched) {
@@ -212,6 +222,10 @@ class Picker final : public QDialog {
 				}
 				if (!request) {
 					feedback->setText(result);
+					status->setText(!data.error.isEmpty() || (!path.isEmpty() && !matched)
+								? result.section('\n', 0, 0)
+								: hasAvatar() ? QStringLiteral("正在使用 · ") + title()
+									      : QStringLiteral("请选择模型或透明测试图"));
 				}
 			});
 	}
@@ -222,14 +236,21 @@ class Picker final : public QDialog {
 		request = newRequest();
 		selected = model;
 		test = marker;
+		add->setEnabled(false);
+		if (marker)
+			list->clearSelection();
 		if (!marker && !model.valid()) {
-			feedback->setText(model.errors.join('\n'));
+			message(model.errors.join('\n'));
 			return;
 		}
 		const auto ticket = request;
 		const auto dir = filesDir();
 		const bool quality = balanced->isChecked();
-		feedback->setText(QStringLiteral("检查资源并渲染首帧…"));
+		const auto bytes = model.textureBytes();
+		message(marker ? QStringLiteral("正在生成透明测试图…")
+			       : QStringLiteral("正在加载 %1 张贴图（约 %2 MiB）并渲染首帧…")
+					 .arg(model.textures.size())
+					 .arg((bytes + 1048575) / 1048576));
 		run(
 			this,
 			[=] {
@@ -245,7 +266,7 @@ class Picker final : public QDialog {
 				preview->frame = p.image;
 				preview->update();
 				if (!p.error.isEmpty() || p.image.isNull()) {
-					feedback->setText(p.error.isEmpty() ? QStringLiteral("渲染失败") : p.error);
+					message(p.error.isEmpty() ? QStringLiteral("渲染失败") : p.error);
 					return;
 				}
 				auto s = preferences();
@@ -261,8 +282,8 @@ class Picker final : public QDialog {
 				expression->addItems(p.expressions);
 				expression->setCurrentIndex(qBound(0, s.value(prefix + "expression", 0).toInt(),
 								   int(p.expressions.size())));
-				feedback->setText(test ? QStringLiteral("透明测试图 · 箭头应朝上")
-						       : QStringLiteral("首帧已生成，可调整参数绑定"));
+				message(test ? QStringLiteral("透明测试图已就绪，点击「确认应用」")
+						       : QStringLiteral("首帧已生成，点击「确认应用」或调整参数绑定"));
 				commit->setEnabled(true);
 			});
 	}
@@ -275,10 +296,12 @@ class Picker final : public QDialog {
 		}
 		int exp = expression->currentIndex();
 		if (capturing()) {
-			feedback->setText(QStringLiteral("请先停止采集再应用模型"));
+			message(QStringLiteral("请先停止采集再应用模型"));
 			return;
 		}
 		if (!apply(request, ids, exp)) {
+			commit->setEnabled(false);
+			message(QStringLiteral("预览已失效，请重新选择模型"));
 			return;
 		}
 		auto s = preferences();
@@ -295,8 +318,20 @@ class Picker final : public QDialog {
 		}
 		s.sync();
 		loadError.clear();
+		request = 0;
+		commit->setEnabled(false);
 		add->setEnabled(true);
-		rescan();
+		for (int i = 0; i < list->count(); ++i) {
+			const auto &model = catalog.models.at(i);
+			list->item(i)->setText(itemText(model, !test && model.relativePath == selected.relativePath &&
+								 model.relativeCore == selected.relativeCore));
+		}
+		if (s.status() != QSettings::NoError) {
+			message(QStringLiteral("模型已应用，但配置保存失败，重启后请重新选择"));
+			return;
+		}
+		message(QStringLiteral("已应用 · %1。已有来源已更新，首次使用请添加到当前场景。")
+				.arg(s.value("name").toString()));
 	}
 
 	void toggle(bool diagnostic)
@@ -353,7 +388,7 @@ public:
 			[this] { QGuiApplication::clipboard()->setText(location->text()); });
 		connect(refresh, &QPushButton::clicked, this, &Picker::rescan);
 		connect(marker, &QPushButton::clicked, this, [this] { select({}, true); });
-		label(QStringLiteral("请在清除应用数据或卸载前备份模型。"));
+		label(QStringLiteral("贴图宽、高均须为 4096 至 8192 像素。卸载或清除数据前请备份模型。"));
 		list = new QListWidget;
 		list->setMinimumHeight(112);
 		list->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
@@ -393,11 +428,21 @@ public:
 				select(selected, test);
 			}
 		});
-		commit = button(layout, QStringLiteral("应用模型"));
-		add = button(layout, QStringLiteral("添加到当前场景"));
-		add->setEnabled(hasModel() || preferences().value("marker").toBool());
+		// Keep the current action and the first line of any error visible on short landscape screens.
+		status = new QLabel;
+		status->setObjectName(QStringLiteral("live2dStatus"));
+		status->setTextFormat(Qt::PlainText);
+		status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+		root->addWidget(status);
+		auto *footer = new QHBoxLayout;
+		root->addLayout(footer);
+		auto *back = button(footer, QStringLiteral("返回"));
+		add = button(footer, QStringLiteral("添加到当前场景"));
+		commit = button(footer, QStringLiteral("确认应用"));
+		commit->setDefault(true);
+		connect(back, &QPushButton::clicked, this, &QDialog::reject);
 		connect(commit, &QPushButton::clicked, this, &Picker::save);
-		connect(add, &QPushButton::clicked, this, [this] { feedback->setText(addToScene()); });
+		connect(add, &QPushButton::clicked, this, [this] { message(addToScene()); });
 		track = new QCheckBox(QStringLiteral("录制时开启面捕"));
 		gpu = new QCheckBox(QStringLiteral("使用 GPU 推理（默认 CPU）"));
 		for (const auto &entry : {std::make_pair(track, "track"), std::make_pair(gpu, "gpu")}) {
@@ -434,8 +479,6 @@ public:
 		connect(timer, &QTimer::timeout, this, updateStatus);
 		timer->start(350);
 		updateStatus();
-		auto *back = button(root, QStringLiteral("返回"));
-		connect(back, &QPushButton::clicked, this, &QDialog::reject);
 		rescan();
 	}
 	~Picker() override

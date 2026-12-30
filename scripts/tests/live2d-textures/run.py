@@ -8,12 +8,12 @@ import tempfile
 
 here = Path(__file__).resolve().parent
 obs = here.parents[2] / 'obs-studio'
-flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'Qt6Gui', 'egl', 'glesv2'], text=True)
+flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'Qt6Gui', 'egl', 'glesv2', 'libpng'], text=True)
 with tempfile.TemporaryDirectory() as tmp:
     binary = Path(tmp) / 'test_gl'
     (Path(tmp) / 'obsconfig.h').touch()
     subprocess.run([
-        os.environ.get('CXX', 'c++'), '-std=c++17', '-Wall', '-Wextra', '-Werror', '-fPIC',
+        os.environ.get('CXX', 'c++'), '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-fPIC',
         '-I', tmp, '-I', obs / 'libobs', '-I', obs / 'frontend/utility', here / 'test_gl.cpp',
         *shlex.split(flags), '-UNDEBUG', '-o', binary,
     ], check=True)

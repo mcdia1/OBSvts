@@ -6,6 +6,15 @@
 
 namespace live2d {
 
+inline constexpr int minTextureSide = 4096;
+inline constexpr int maxTextureSide = 8192;
+
+inline constexpr bool supportedTextureSize(int width, int height)
+{
+	return width >= minTextureSide && width <= maxTextureSide && height >= minTextureSide &&
+	       height <= maxTextureSide;
+}
+
 struct Texture {
 	QString path;
 	int width = 0;
@@ -25,6 +34,15 @@ struct Model {
 
 	// Structural validation only. Cubism and the GPU must still accept the model.
 	bool valid() const { return errors.isEmpty() && !relativePath.isEmpty() && !textures.isEmpty(); }
+	qint64 textureBytes() const
+	{
+		qint64 total = 0;
+		for (const auto &t : textures) {
+			if (supportedTextureSize(t.width, t.height))
+				total += qint64(t.width) * t.height * 4;
+		}
+		return total;
+	}
 	int maxWidth() const;
 	int maxHeight() const;
 	// Returns an empty string for paths outside the model folder or through a symlink.

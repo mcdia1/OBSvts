@@ -29,6 +29,7 @@ bool apply(unsigned request, const QStringList &bindings, int expression);
 void registerSource();
 void releaseRenderer();
 bool cubismAvailable();
+bool hasAvatar();
 bool hasModel();
 bool trackingReady();
 

@@ -8,6 +8,7 @@ class QListWidget;
 
 namespace live2d {
 QString filesDir();
+qint64 textureBudget();
 QString captureStatus();
 bool capturing();
 qint64 sessionId();
