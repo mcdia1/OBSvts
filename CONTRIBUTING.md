@@ -20,7 +20,7 @@ When reporting a bug, please include (**attaching logs is strongly recommended**
 ### Code & Contribution Guidelines
 
 * **Base Branch**: Please base pull requests on `main` and keep changes modular and focused.
-* **Licensing**: All new code must comply with **GPL-2.0-or-later**. Preserve upstream copyright notices and licenses. Do not introduce dependencies incompatible with GPLv2+.
+* **Licensing**: All new code must comply with **GPL-2.0-or-later**. Preserve upstream copyright notices and licenses. Do not introduce incompatible with GPLv2+.
 * Build and verify an APK when changing code or packaging. [Build guide](BUILDING.md)
 * **Clean Commits**: Do not commit generated build artifacts (APKs, `.so` binaries, intermediate build caches) or private keystores.
 
