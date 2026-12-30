@@ -23,6 +23,7 @@
 #include <QStandardPaths>
 #include <QTimer>
 #include <QtConcurrentRun>
+#include <utility>
 
 namespace live2d {
 namespace {
@@ -393,7 +394,7 @@ public:
 		connect(add, &QPushButton::clicked, this, [this] { feedback->setText(addToScene()); });
 		track = new QCheckBox(QStringLiteral("录制时开启面捕"));
 		gpu = new QCheckBox(QStringLiteral("使用 GPU 推理（默认 CPU）"));
-		for (const auto &entry : {qMakePair(track, "track"), qMakePair(gpu, "gpu")}) {
+		for (const auto &entry : {std::make_pair(track, "track"), std::make_pair(gpu, "gpu")}) {
 			layout->addWidget(entry.first);
 			entry.first->setChecked(preferences().value(entry.second, false).toBool());
 			connect(entry.first, &QCheckBox::toggled, this,
