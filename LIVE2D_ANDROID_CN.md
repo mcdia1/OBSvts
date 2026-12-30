@@ -15,6 +15,8 @@ export OBS_CUBISM_SDK=/absolute/path/to/CubismSdkForNative
 bash scripts/ci-build-android.sh
 ```
 
+也可按[独立模块构建说明](scripts/cubism-android/README.md)在本地为同一版本的测试 APK 编译可选渲染库。
+
 SDK 根目录应包含 `Core/include/Live2DCubismCore.h`、`Core/lib/android/arm64-v8a/libLive2DCubismCore.a`、`Framework/CMakeLists.txt` 和 `Framework/src/Rendering/OpenGL/Shaders/StandardES/`。默认构建遇到真实模型会提示缺少 SDK 并禁用应用操作。切换 SDK 路径时应刷新 CMake 缓存。打包前请按仓库说明设置开发签名。
 
 首次启动和回到前台时自动检查并创建 Live2DModels。进入「设置」左栏顶部的「Live2D 模型选择」，或打开 Live2D 来源属性中的「Live2D 模型选择与面捕设置」。两处使用同一个选择页。存储不可用时，恢复存储后点击「重新扫描」。Android 11 及以上系统的部分文件管理器会隐藏 Android/data。
@@ -82,8 +84,9 @@ python3 scripts/tests/test-android-settings-lazy.py
 | Mesa llvmpipe GLES 3.2 | 实际 PNG 解码、上传、边缘像素回读、预乘 Alpha 和 GL 状态恢复通过。覆盖 2048²、4096×2048、两张同时驻留的 4096² 和 4097×4096 拒绝。 |
 | JDK 21 | 通道映射前的滤波、丢脸恢复、五步校准、坏配置回退测试通过。Camera2 生命周期使用测试替身，日志检查使用合成数据。 |
 | 原有设置页 | 10 项静态检查、12 项状态机回归检查通过。Qt 6.12.1 Gradle 模板重复注入依赖检查通过。 |
-| Android 编译检查 | 使用 API 36、MediaPipe 和 AndroidX WebKit 的实际库及临时 R 资源声明编译 Java 宿主。NDK r30 和 Qt 6.12.1 将新增 C++ 单元编译为 ARM64 对象。可选适配器使用官方 Framework 5-r.4 头文件和临时 Core 类型声明，未链接真实 Core。 |
+| Android 编译检查 | GitHub Actions 构建 0.5.2（46）。本地使用 NDK r30、Qt 6.12.1 和 Cubism Native 5-r.6 的真实 ARM64 Core 编译可选渲染库，带库测试包通过签名、16 KB 对齐、结构、JNI 和原生符号检查。 |
+| Cubism Native 5-r.6 | Linux Core 和 Mesa GLES 离屏测试覆盖 SDK 中的 8 个样例，检查彩色像素、透明背景、模拟参数变化与 GL 状态恢复。旧式参数名需要手动绑定。测试替身提供 OBS 纹理，样例未打包。 |
 
-本机没有完整 Qt 宿主工具链、全套 OBS 原生依赖、已授权的 Cubism Core、真实模型或连接的 Android 设备。完整 APK 构建、模型变形与遮罩、校准轴向、飞行模式推理、后台十分钟、通知停录、投屏撤销、音画同步及 MP4 封装均待验证。当前预览为待机首帧，未实现持续播放预览、VTS 配置导入、热降级或 EGL 上下文丢失后的自动资源重建。
+未连接 Android 设备。真机模型显示、遮罩、校准轴向、飞行模式推理、后台十分钟、通知停录、投屏撤销、音画同步及 MP4 封装均待验证。当前预览为待机首帧，未实现持续播放预览、VTS 配置导入、热降级或 EGL 上下文丢失后的自动资源重建。
 
 在 Adreno 725 上分别运行仅游戏、游戏加录屏、游戏加录屏和面捕三组，每组 30 分钟，分冷机和末五分钟统计。记录游戏帧时间、录像掉帧率、推理与采集到角色纹理延迟 P95、峰值内存和温度。当前日志只给出采样时间、推理回调耗时和渲染帧数，无法据此推断完整端到端 P95。目标掉帧率低于 1%、延迟 P95 低于 150 毫秒，均未实测。

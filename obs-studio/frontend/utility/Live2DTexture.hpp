@@ -121,6 +121,9 @@ inline QString uploadTexture(const Texture &t, QList<GLuint> &textures)
 	auto &id = textures.last();
 	glGenTextures(1, &id);
 	glBindTexture(GL_TEXTURE_2D, id);
+	// Cubism R6 switches to trilinear filtering on every draw. Our only resident
+	// level is the full-size image. Keep the texture complete without extra mip storage.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

@@ -77,6 +77,11 @@ int main()
 		glGetIntegerv(GL_UNPACK_SKIP_PIXELS, &value);
 		assert(value == 1);
 		for (int j = 0; j < names.size(); ++j) {
+			glBindTexture(GL_TEXTURE_2D, names[j]);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+			glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &value);
+			assert(value == 0); // Cubism R6 must be able to sample a single-level texture.
+			glBindTexture(GL_TEXTURE_2D, 0);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, names[j], 0);
 			assert(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
 			unsigned char pixels[8] = {};
