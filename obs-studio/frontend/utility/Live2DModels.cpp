@@ -237,6 +237,13 @@ QString Model::resourcePath(const QString &reference) const
 	return resolve(folderPath, QFileInfo(manifestPath).dir(), reference);
 }
 
+QString ensureModelDirectory(const QString &filesDir)
+{
+	QString error;
+	modelRoot(filesDir, error);
+	return error;
+}
+
 Scan scan(const QString &filesDir)
 {
 	Scan result;

@@ -9,7 +9,9 @@ namespace live2d {
 // Cubism restores its own blend, program and attribute enables. Isolate client arrays from
 // OBS's VAO and restore the extra framebuffer, sampler and transfer state used by this adapter.
 struct GLState {
-	GLint draw, read, viewport[4], vao, unit, texture, samplers[2], pack, unpack, row, packRow;
+	GLint draw, read, viewport[4], vao, unit, pack, unpack, row, packRow;
+	// Model texture, clipping mask, and the 5-r.6 destination blend texture.
+	GLint textures[3], samplers[3], blendRgb, blendAlpha;
 	GLfloat clear[4];
 	static constexpr GLenum transfers[] = {GL_PACK_ALIGNMENT, GL_UNPACK_ALIGNMENT,   GL_PACK_SKIP_PIXELS,
 					       GL_PACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS};
@@ -23,13 +25,16 @@ struct GLState {
 		glGetIntegerv(GL_VIEWPORT, viewport);
 		glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &vao);
 		glGetIntegerv(GL_ACTIVE_TEXTURE, &unit);
-		for (int i = 0; i < 2; ++i) {
+		for (size_t i = 0; i < std::size(textures); ++i) {
 			glActiveTexture(GL_TEXTURE0 + i);
+			glGetIntegerv(GL_TEXTURE_BINDING_2D, &textures[i]);
 			glGetIntegerv(GL_SAMPLER_BINDING, &samplers[i]);
 			glBindSampler(i, 0);
 		}
 		glActiveTexture(GL_TEXTURE0);
-		glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+		glGetIntegerv(GL_BLEND_EQUATION_RGB, &blendRgb);
+		glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &blendAlpha);
+		glBlendEquation(GL_FUNC_ADD);
 		glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack);
 		glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
 		glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row);
@@ -55,12 +60,13 @@ struct GLState {
 		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
 		glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
 		glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
-		glActiveTexture(GL_TEXTURE0);
-		glBindTexture(GL_TEXTURE_2D, texture);
-		for (int i = 0; i < 2; ++i) {
+		for (size_t i = 0; i < std::size(textures); ++i) {
+			glActiveTexture(GL_TEXTURE0 + i);
+			glBindTexture(GL_TEXTURE_2D, textures[i]);
 			glBindSampler(i, samplers[i]);
 		}
 		glActiveTexture(unit);
+		glBlendEquationSeparate(blendRgb, blendAlpha);
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
 		glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpack);
 		for (size_t i = 0; i < std::size(transfers); ++i) {

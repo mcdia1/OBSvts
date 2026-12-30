@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory() as tmp:
     }
     for name, extra in targets.items():
         binary = Path(tmp) / name
-        subprocess.run([*common, here / f'{name}.cpp', utility / 'Live2DRenderer.cpp', *extra,
+        subprocess.run([*common, here / f'{name}.cpp', here / 'properties.cpp', utility / 'Live2DRenderer.cpp', *extra,
                         *shlex.split(flags), '-UNDEBUG', '-o', binary], check=True)
         subprocess.run([binary], check=True, env=dict(os.environ, QT_QPA_PLATFORM='offscreen', XDG_CACHE_HOME=tmp))
         print(f'{name} passed')

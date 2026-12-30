@@ -28,6 +28,7 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 bool apply(unsigned request, const QStringList &bindings, int expression);
 void registerSource();
 void releaseRenderer();
+bool cubismAvailable();
 bool hasModel();
 bool trackingReady();
 

@@ -3,6 +3,8 @@
 #include <QString>
 class QWidget;
 class QFormLayout;
+class QHBoxLayout;
+class QListWidget;
 
 namespace live2d {
 QString filesDir();
@@ -16,7 +18,8 @@ void requestProjection();
 void releaseProjection();
 
 void initialize(QWidget *main);
-void addSettingsRow(QWidget *parent, QFormLayout *form);
+void openPicker(QWidget *parent = nullptr);
+void addSettingsRow(QWidget *parent, QFormLayout *form, QHBoxLayout *mainLayout, QListWidget *pages);
 QString startRecording();
 void stopRecording();
 bool projectionLost();

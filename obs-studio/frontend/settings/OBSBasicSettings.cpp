@@ -403,7 +403,7 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->replayWhileStreaming, CHECK_CHANGED,  GENERAL_CHANGED);
 	HookWidget(ui->keepReplayStreamStops,CHECK_CHANGED,  GENERAL_CHANGED);
 #ifdef __ANDROID__
-	live2d::addSettingsRow(ui->groupBox_15, ui->formLayout_32);
+	live2d::addSettingsRow(ui->groupBox_15, ui->formLayout_32, ui->horizontalLayout, ui->listWidget);
 	androidUiRefreshRate = new QComboBox(ui->groupBox_15);
 	androidUiRefreshRate->setObjectName(QStringLiteral("androidUiRefreshRate"));
 	if (ui->formLayout_32) {

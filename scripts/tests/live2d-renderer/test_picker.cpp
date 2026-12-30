@@ -4,6 +4,9 @@
 #include <obs.hpp>
 #include <obs-frontend-api.h>
 #include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QThread>
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QDialog>
@@ -49,7 +52,12 @@ bool projectionAvailable()
 void requestProjection() {}
 void releaseProjection() {}
 } // namespace live2d
-void obs_register_source_s(const obs_source_info *, size_t) {}
+void clickSourcePicker(const obs_source_info &source);
+static obs_source_info source;
+void obs_register_source_s(const obs_source_info *info, size_t)
+{
+	source = *info;
+}
 void obs_enter_graphics()
 {
 	lock.lock();
@@ -136,9 +144,31 @@ int main(int argc, char **argv)
 	qputenv("XDG_CONFIG_HOME", root.toUtf8());
 	QApplication app(argc, argv);
 	QWidget main;
-	QFormLayout layout(&main);
+	QHBoxLayout sidebar(&main);
+	auto *pages = new QListWidget;
+	pages->addItem("常规");
+	sidebar.addWidget(pages);
+	QFormLayout layout;
+	sidebar.addLayout(&layout);
 	live2d::initialize(&main);
-	live2d::addSettingsRow(&main, &layout);
+	// Neither opening settings nor having a saved model should be necessary.
+	const auto waitForModels = [] {
+		QElapsedTimer timeout;
+		timeout.start();
+		while (!QDir(root + "/Live2DModels").exists()) {
+			assert(timeout.elapsed() < 3000);
+			QThread::msleep(5);
+		}
+	};
+	waitForModels();
+	root = tmp.filePath("remounted");
+	assert(QDir().mkpath(root));
+	app.applicationStateChanged(Qt::ApplicationActive);
+	waitForModels();
+	live2d::addSettingsRow(&main, &layout, &sidebar, pages);
+	auto shortcut = main.findChild<QPushButton *>("live2dPickerShortcut");
+	assert(shortcut && shortcut->text().contains("Live2D 模型选择"));
+	assert(pages->count() == 1 && sidebar.count() == 2);
 	auto row = main.findChild<QPushButton *>();
 	assert(row->text() == "未选择");
 	QTimer timer;
@@ -185,9 +215,10 @@ int main(int argc, char **argv)
 	});
 	timer.start(30);
 	QTimer::singleShot(5000, [] { abort(); });
-	row->click();
+	shortcut->click();
+	assert(shortcut->text().contains("透明测试图"));
 	assert(phase == 2 && live == 1 && row->text() == "透明测试图");
-	row->click();
+	clickSourcePicker(source);
 	assert(phase == 4 && live == 1 && row->text() == "透明测试图");
 	live2d::shutdown();
 	assert(!live);

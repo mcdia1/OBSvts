@@ -2,13 +2,13 @@
 
 本次改动基于 [Keee7/OBS-for-Android](https://github.com/Keee7/OBS-for-Android) 的 main 提交 `52977834bf45ff84fcb53f624bab0d1d68d12158`。仓库默认包名为 `com.obsproject.studio`，最低 API 29、目标 API 35、编译 API 36，架构为 arm64-v8a。图形后端为 libobs-opengl 的 Android EGL / OpenGL ES。模型原尺寸上传核验需要 GLES 3.1 或更高版本。
 
-**交付的是开发源码。当前没有可安装的 APK，也没有真机通过记录。** 首要验收仍是切到游戏后 Camera2 连续产生新帧。安装后可先做下面的无模型测试。
+**0.5.2 为测试版本，尚未通过真机录制验收。** 首要验收仍是切到游戏后 Camera2 连续产生新帧。安装后可先做下面的无模型测试。
 
 ## 构建与资源
 
 按 [BUILDING_CN.md](BUILDING_CN.md) 安装完整工具链和依赖。默认构建含模型目录扫描、透明测试图、独立 Camera2 验证和 MediaPipe Tasks Vision 0.10.26，未附带 Cubism Core、推理文件或角色资源。构建阶段需要获取 Gradle 依赖。运行时的面捕与模型读取均使用本地文件。
 
-需要加载真实模型时，请先核实 OBS 的 GPL、Cubism SDK、推理模型及角色资源的授权和分发条件。使用已获授权且与 **Cubism Native 5-r.4** 匹配的本地 SDK，构建时设置环境变量，或在 CMake 配置时传入同名路径变量。
+需要加载真实模型时，请先核实 OBS 的 GPL、Cubism SDK、推理模型及角色资源的授权和分发条件。使用已获授权且与 **Cubism Native 5-r.6** 匹配的本地 SDK，构建时设置环境变量，或在 CMake 配置时传入同名路径变量。
 
 ```sh
 export OBS_CUBISM_SDK=/absolute/path/to/CubismSdkForNative
@@ -17,7 +17,11 @@ bash scripts/ci-build-android.sh
 
 SDK 根目录应包含 `Core/include/Live2DCubismCore.h`、`Core/lib/android/arm64-v8a/libLive2DCubismCore.a`、`Framework/CMakeLists.txt` 和 `Framework/src/Rendering/OpenGL/Shaders/StandardES/`。默认构建遇到真实模型会提示缺少 SDK 并禁用应用操作。切换 SDK 路径时应刷新 CMake 缓存。打包前请按仓库说明设置开发签名。
 
-进入「设置 → 常规 → 模型选择」创建目录。以页面显示的实际路径为准，应用通过 `getExternalFilesDir(null)` 读取当前安装包自己的目录。更改 applicationId、使用工作资料或多用户时路径会变化。卸载或清空数据前要备份模型和推理文件。
+首次启动和回到前台时自动检查并创建 Live2DModels。进入「设置」左栏顶部的「Live2D 模型选择」，或打开 Live2D 来源属性中的「Live2D 模型选择与面捕设置」。两处使用同一个选择页。存储不可用时，恢复存储后点击「重新扫描」。Android 11 及以上系统的部分文件管理器会隐藏 Android/data。
+
+页面顶部显示当前安装包能否加载 Cubism。公开测试包保留透明测试图和扫描功能。使用已授权 SDK 构建的版本会显示「Cubism Native 已就绪」。可选的 ARM64 模块只从随 APK 签名安装的原生库加载，模型目录仅存放资源。
+
+以页面显示的实际路径为准，应用通过 `getExternalFilesDir(null)` 读取当前安装包自己的目录。更改 applicationId、使用工作资料或多用户时路径会变化。卸载或清空数据前要备份模型和推理文件。
 
 ```text
 /storage/emulated/0/Android/data/com.obsproject.studio/files/

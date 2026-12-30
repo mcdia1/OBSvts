@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
-// Optional adapter for the user's Cubism Native 5-r.4 SDK. No SDK or model assets are vendored.
+// Optional adapter for the user's Cubism Native SDK. No SDK or model assets are vendored.
 #include "Live2DCubism.hpp"
 #include <obs.h>
 #include <util/platform.h>
@@ -8,6 +8,10 @@
 #include <Id/CubismId.hpp>
 #include <Model/CubismUserModel.hpp>
 #include <Rendering/OpenGL/CubismRenderer_OpenGLES2.hpp>
+#if __has_include(<Rendering/OpenGL/CubismOffscreenManager_OpenGLES2.hpp>)
+#include <Rendering/OpenGL/CubismOffscreenManager_OpenGLES2.hpp>
+#define OBS_CUBISM_OFFSCREEN_MANAGER
+#endif
 
 #include <QFile>
 #include <QFileInfo>
@@ -22,6 +26,21 @@ namespace live2d {
 namespace {
 namespace sdk = Live2D::Cubism::Framework;
 using Renderer = sdk::Rendering::CubismRenderer_OpenGLES2;
+
+#ifdef OBS_CUBISM_OFFSCREEN_MANAGER
+using OffscreenManager = sdk::Rendering::CubismOffscreenManager_OpenGLES2;
+
+// 5-r.6 shares its render targets across models. Each OBS texture is a separate frame.
+struct OffscreenFrame {
+	OffscreenManager *manager = OffscreenManager::GetInstance();
+	OffscreenFrame() { manager->BeginFrameProcess(); }
+	~OffscreenFrame()
+	{
+		manager->EndFrameProcess();
+		manager->ReleaseStaleRenderTextures();
+	}
+};
+#endif
 
 struct Allocator final : sdk::ICubismAllocator {
 	void *Allocate(size_t n) override { return std::malloc(n); }
@@ -46,6 +65,10 @@ bool initializeFramework()
 		QFile f(":/cubism/" + QFileInfo(QString::fromStdString(name)).fileName());
 		auto bytes = f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
 		*size = unsigned(bytes.size());
+		if (bytes.isEmpty()) {
+			blog(LOG_ERROR, "[Live2D] Missing shader: %s", name.c_str());
+			return nullptr;
+		}
 		auto data = new unsigned char[*size + 1];
 		std::memcpy(data, bytes.constData(), *size + 1);
 		return data;
@@ -191,10 +214,17 @@ public:
 		configure({}, 0);
 		if (_model->GetCanvasWidth() > _model->GetCanvasHeight()) {
 			_modelMatrix->SetWidth(2);
+		} else {
+			_modelMatrix->SetHeight(2);
 		}
 		{
 			GLState restore;
+			side = int(gs_texture_get_width(target));
+#ifdef OBS_CUBISM_OFFSCREEN_MANAGER
+			CreateRenderer(side, side);
+#else
 			CreateRenderer();
+#endif
 			auto renderer = GetRenderer<Renderer>();
 			if (!renderer) {
 				return QStringLiteral("Cubism GLES 初始化失败");
@@ -205,7 +235,6 @@ public:
 			if (!handle || !*handle) {
 				return QStringLiteral("需要 OBS OpenGL ES 后端");
 			}
-			side = int(gs_texture_get_width(target));
 			glGenFramebuffers(1, &fbo);
 			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *handle, 0);
@@ -286,6 +315,9 @@ public:
 		glViewport(0, 0, side, side);
 		glClearColor(0, 0, 0, 0);
 		glClear(GL_COLOR_BUFFER_BIT);
+#ifdef OBS_CUBISM_OFFSCREEN_MANAGER
+		OffscreenFrame frame;
+#endif
 		GetRenderer<Renderer>()->DrawModel();
 		if (!first) {
 			return glGetError() == GL_NO_ERROR;
@@ -336,6 +368,9 @@ std::unique_ptr<CubismRig> loadCubism(const Model &model, gs_texture_t *target, 
 void shutdownCubism()
 {
 	if (sdk::CubismFramework::IsInitialized()) {
+#ifdef OBS_CUBISM_OFFSCREEN_MANAGER
+		OffscreenManager::ReleaseInstance();
+#endif
 		sdk::CubismFramework::Dispose();
 		sdk::CubismFramework::CleanUp();
 	}

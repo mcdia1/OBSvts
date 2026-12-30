@@ -1,18 +1,46 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "Live2DRenderer.hpp"
+#include "Live2DAndroid.hpp"
 #include <obs.h>
 #include <util/platform.h>
 #include <QPainter>
 #include <atomic>
 #include <memory>
 
-#ifdef OBS_CUBISM
 #include "Live2DCubism.hpp"
-#include "Live2DAndroid.hpp"
+#ifdef __ANDROID__
+#include <dlfcn.h>
 #endif
 
 namespace live2d {
 namespace {
+
+const CubismApi *cubism()
+{
+#ifdef OBS_CUBISM
+	static const CubismApi linked{loadCubism, shutdownCubism};
+	return &linked;
+#elif defined(__ANDROID__)
+	// Only load a native library packaged with the app. Never load code from the model directory.
+	static const CubismApi *api = []() -> const CubismApi * {
+		void *module = dlopen("libobs_cubism.so", RTLD_NOW | RTLD_LOCAL);
+		if (!module) {
+			blog(LOG_INFO, "[Live2D] Optional Cubism module unavailable: %s", dlerror());
+			return nullptr;
+		}
+		auto entry = reinterpret_cast<CubismEntry>(dlsym(module, "obs_cubism_api_v1"));
+		if (!entry) {
+			blog(LOG_WARNING, "[Live2D] Incompatible Cubism module: %s", dlerror());
+			dlclose(module);
+			return nullptr;
+		}
+		return entry(); // Keep the module resident for the lifetime of its Qt resources and rigs.
+	}();
+	return api;
+#else
+	return nullptr;
+#endif
+}
 
 struct Graphics {
 	Graphics() { obs_enter_graphics(); }
@@ -25,14 +53,10 @@ struct Avatar {
 	uint64_t previous = 0;
 	uint64_t frames = 0;
 	int fps = 24;
-#ifdef OBS_CUBISM
 	std::unique_ptr<CubismRig> rig;
-#endif
 	~Avatar()
 	{
-#ifdef OBS_CUBISM
 		rig.reset();
-#endif
 		if (texture) {
 			gs_texture_destroy(texture);
 		}
@@ -70,7 +94,7 @@ void render(void *, gs_effect_t *)
 	if (!avatar || !avatar->texture) {
 		return;
 	}
-#ifdef OBS_CUBISM
+#if defined(OBS_CUBISM) || defined(__ANDROID__)
 	const auto now = os_gettime_ns();
 	if (avatar->rig && now >= avatar->previous) {
 		Signals data;
@@ -98,12 +122,17 @@ void render(void *, gs_effect_t *)
 }
 } // namespace
 
+bool cubismAvailable()
+{
+	return cubism() != nullptr;
+}
+
 void registerSource()
 {
 	obs_source_info info{};
 	info.id = sourceId;
 	info.type = OBS_SOURCE_TYPE_INPUT;
-	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_CAP_DONT_SHOW_PROPERTIES;
+	info.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_DO_NOT_DUPLICATE;
 	info.get_name = [](void *) {
 		return "Live2D";
 	};
@@ -111,6 +140,21 @@ void registerSource()
 		return source;
 	};
 	info.destroy = [](void *) {
+	};
+	info.get_properties = [](void *) {
+		auto *props = obs_properties_create();
+		obs_properties_add_button2(
+			props, "open_picker", "Live2D 模型选择与面捕设置",
+			[](obs_properties_t *, obs_property_t *, void *) {
+				openPicker();
+				return false;
+			},
+			nullptr);
+		const char *hint = cubismAvailable()
+			? "选择模型后点击「应用模型」，所有场景的 Live2D 来源会同步更新。"
+			: "此版本未包含 Cubism Core，无法显示真实模型。可选择「透明测试图」并点击「应用模型」检查画面。";
+		obs_properties_add_text(props, "model_hint", hint, OBS_TEXT_INFO);
+		return props;
 	};
 	info.get_width = info.get_height = [](void *) -> uint32_t {
 		return canvas;
@@ -155,19 +199,19 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 		const uint8_t *data = out.image.constBits();
 		next->texture = gs_texture_create(size, size, GS_RGBA, 1, &data, 0);
 	} else {
-#ifdef OBS_CUBISM
+		const auto *api = cubism();
+		if (!api) {
+			out.error = QStringLiteral("此构建未接入 Cubism Native SDK。可检查模型文件或使用透明测试图。");
+			return out;
+		}
 		// Cubism already emits premultiplied display-space RGBA. Avoid a second sRGB encode.
 		next->texture = gs_texture_create(size, size, GS_RGBA_UNORM, 1, nullptr, GS_RENDER_TARGET);
 		if (next->texture) {
-			next->rig = loadCubism(model, next->texture, out);
+			next->rig = api->load(model, next->texture, out);
 			if (!next->rig || out.image.isNull()) {
 				return out;
 			}
 		}
-#else
-		out.error = QStringLiteral("此构建未接入 Cubism Native SDK。可检查模型文件或使用透明测试图。");
-		return out;
-#endif
 	}
 	if (!next->texture) {
 		out.error = QStringLiteral("无法分配人物纹理，请检查 GPU 内存");
@@ -184,14 +228,9 @@ bool apply(unsigned request, const QStringList &bindings, int expression)
 	if (request != generation || !candidate) {
 		return false;
 	}
-#ifdef OBS_CUBISM
 	if (candidate->rig) {
 		candidate->rig->configure(bindings, expression);
 	}
-#else
-	Q_UNUSED(bindings);
-	Q_UNUSED(expression);
-#endif
 	current = std::move(candidate);
 	renderedSession = 0;
 	return true;
@@ -205,7 +244,7 @@ bool hasModel()
 
 bool trackingReady()
 {
-#ifdef OBS_CUBISM
+#if defined(OBS_CUBISM) || defined(__ANDROID__)
 	const auto rendered = renderedSession.load();
 	return rendered && rendered == sessionId();
 #else
@@ -220,8 +259,7 @@ void releaseRenderer()
 	renderedSession = 0;
 	current.reset();
 	candidate.reset();
-#ifdef OBS_CUBISM
-	shutdownCubism();
-#endif
+	if (auto *api = cubism())
+		api->shutdown();
 }
 } // namespace live2d

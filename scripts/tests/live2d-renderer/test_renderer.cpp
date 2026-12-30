@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 // Exercise the production candidate and source callbacks without a GPU or a licensed model.
 #include "Live2DRenderer.hpp"
+#include "Live2DAndroid.hpp"
 #include <obs.h>
 #include <cassert>
 #include <set>
@@ -11,6 +12,13 @@ static std::set<gs_texture_t *> textures;
 static gs_texture_t *drawn;
 static bool fail;
 static int depth, blend;
+
+void clickSourcePicker(const obs_source_info &source);
+static int opened;
+void live2d::openPicker(QWidget *)
+{
+	++opened;
+}
 
 void obs_register_source_s(const obs_source_info *info, size_t size)
 {
@@ -72,6 +80,8 @@ static gs_texture_t *frame()
 int main()
 {
 	registerSource();
+	clickSourcePicker(source);
+	assert(opened == 1);
 	assert(!frame() && !hasModel());
 	unsigned a = newRequest();
 	assert(prepare(a, {}, true, false).image.width() == 512);

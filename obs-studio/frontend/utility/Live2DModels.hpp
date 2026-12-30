@@ -38,6 +38,8 @@ struct Scan {
 };
 
 // Blocking filesystem operations. Run on a worker and pass values back to the UI.
+// Create just the model directory without scanning model files. Empty string on success.
+QString ensureModelDirectory(const QString &filesDir);
 Scan scan(const QString &filesDir);
 Model revalidate(const QString &filesDir, const QString &relativePath, const QString &relativeCore = {});
 

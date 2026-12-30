@@ -3,6 +3,7 @@
 #include <utility/Live2DRenderer.hpp>
 #include <obs.hpp>
 #include <obs-frontend-api.h>
+#include <QApplication>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -131,7 +132,7 @@ template<typename Job, typename Callback> void run(QWidget *parent, Job job, Cal
 class Picker final : public QDialog {
 	QLabel *location, *feedback, *camera;
 	QListWidget *list;
-	QPushButton *commit, *add, *diagnose, *calibrate;
+	QPushButton *commit, *add, *diagnose, *calibrate, *copyPath;
 	QCheckBox *track, *balanced, *gpu;
 	QComboBox *expression;
 	QList<QComboBox *> bindings;
@@ -164,6 +165,8 @@ class Picker final : public QDialog {
 		selected = {};
 		test = false;
 		list->clear();
+		copyPath->setEnabled(false);
+		location->clear();
 		feedback->setText(QStringLiteral("正在扫描…"));
 		const auto dir = filesDir();
 		const auto ticket = ++scanEpoch;
@@ -175,6 +178,7 @@ class Picker final : public QDialog {
 				}
 				catalog = data;
 				location->setText(data.root);
+				copyPath->setEnabled(!data.root.isEmpty());
 				auto saved = preferences();
 				const auto path = saved.value("manifest").toString();
 				const auto core = saved.value("core").toString();
@@ -313,8 +317,8 @@ class Picker final : public QDialog {
 public:
 	explicit Picker(QWidget *parent) : QDialog(parent)
 	{
-		setWindowTitle(QStringLiteral("模型选择"));
-		resize(800, 520);
+		setWindowTitle(QStringLiteral("Live2D 模型选择"));
+		resize(parent ? parent->window()->size() : QSize(800, 520));
 		auto *root = new QVBoxLayout(this);
 		auto *area = new QScrollArea;
 		area->setWidgetResizable(true);
@@ -337,13 +341,15 @@ public:
 			row->addWidget(b);
 			return b;
 		};
+		label(cubismAvailable() ? QStringLiteral("Cubism Native 已就绪 · 请选择本地模型")
+					: QStringLiteral("此安装包不含 Cubism Core，仅支持文件检查、透明测试图和相机验证。"));
 		location = label({});
 		auto *actions = new QHBoxLayout;
 		layout->addLayout(actions);
-		auto *copy = button(actions, QStringLiteral("复制路径"));
+		copyPath = button(actions, QStringLiteral("复制路径"));
 		auto *refresh = button(actions, QStringLiteral("重新扫描"));
 		auto *marker = button(actions, QStringLiteral("透明测试图"));
-		connect(copy, &QPushButton::clicked, this,
+		connect(copyPath, &QPushButton::clicked, this,
 			[this] { QGuiApplication::clipboard()->setText(location->text()); });
 		connect(refresh, &QPushButton::clicked, this, &Picker::rescan);
 		connect(marker, &QPushButton::clicked, this, [this] { select({}, true); });
@@ -449,6 +455,23 @@ void initialize(QWidget *main)
 	registerSource();
 	initialized = true;
 	workers.setMaxThreadCount(1);
+	// Prepare the drop folder even on a fresh install. External storage can become
+	// available again while OBS is in the background, so resolve its path anew.
+	const auto prepareStorage = [](const QString &dir) {
+		workers.start([dir] {
+			const auto error = ensureModelDirectory(dir);
+			if (!error.isEmpty())
+				blog(LOG_WARNING, "[Live2D] %s", qUtf8Printable(error));
+		});
+	};
+	const auto dir = filesDir();
+	prepareStorage(dir);
+	QObject::connect(qGuiApp, &QGuiApplication::applicationStateChanged, main,
+			 [prepareStorage](Qt::ApplicationState state) {
+				 if (initialized && state == Qt::ApplicationActive)
+					 prepareStorage(filesDir());
+			 });
+
 	auto s = preferences();
 	const auto path = s.value("manifest").toString();
 	const auto core = s.value("core").toString();
@@ -456,7 +479,6 @@ void initialize(QWidget *main)
 	if (path.isEmpty() && !marker) {
 		return;
 	}
-	const auto dir = filesDir();
 	const bool balanced = s.value("balanced").toBool();
 	const auto ticket = newRequest();
 	run(
@@ -480,17 +502,46 @@ void initialize(QWidget *main)
 		});
 }
 
-void addSettingsRow(QWidget *parent, QFormLayout *form)
+void openPicker(QWidget *parent)
+{
+	if (!parent)
+		parent = QApplication::activeModalWidget();
+	Picker dialog(parent ? parent : QApplication::activeWindow());
+	dialog.exec();
+}
+
+void addSettingsRow(QWidget *parent, QFormLayout *form, QHBoxLayout *mainLayout, QListWidget *pages)
 {
 	auto *row = new QPushButton(title(), parent);
 	row->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 	row->setAutoDefault(false);
-	form->insertRow(0, QStringLiteral("模型选择"), row);
-	QObject::connect(row, &QPushButton::clicked, parent, [parent, row] {
-		Picker dialog(parent);
-		dialog.exec();
-		row->setText(title());
-	});
+	form->insertRow(0, QStringLiteral("Live2D 模型选择"), row);
+
+	// Keep page indices intact. The shortcut stays visible above the scrolling page list.
+	auto *nav = new QVBoxLayout;
+	mainLayout->removeWidget(pages);
+	mainLayout->insertLayout(0, nav);
+	auto *shortcut = new QPushButton;
+	shortcut->setObjectName(QStringLiteral("live2dPickerShortcut"));
+	shortcut->setAutoDefault(false);
+	shortcut->setMaximumWidth(pages->maximumWidth());
+	shortcut->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+	nav->addWidget(shortcut);
+	nav->addWidget(pages, 1);
+	auto refresh = [row, shortcut] {
+		const auto name = title();
+		row->setText(name);
+		const auto caption = shortcut->fontMetrics().elidedText(name, Qt::ElideRight,
+								      shortcut->maximumWidth() - 32);
+		shortcut->setText(QStringLiteral("Live2D 模型选择\n") + caption);
+	};
+	refresh();
+	auto open = [pages, refresh] {
+		openPicker(pages->window());
+		refresh();
+	};
+	QObject::connect(row, &QPushButton::clicked, parent, open);
+	QObject::connect(shortcut, &QPushButton::clicked, parent, open);
 }
 
 QString startRecording()

@@ -41,20 +41,27 @@ static QByteArray manifest(const QString &core, const QJsonArray &textures, QJso
 
 static void storage()
 {
+	assert(!ensureModelDirectory({}).isEmpty());
 	assert(!scan({}).error.isEmpty());
 	assert(!scan("relative").error.isEmpty());
 	QTemporaryDir tmp;
 	const auto files = tmp.path();
 	const auto root = files + "/Live2DModels";
 	writeFile(root, "file in place of folder");
+	assert(!ensureModelDirectory(files).isEmpty() && QFileInfo(root).isFile());
 	assert(!scan(files).error.isEmpty());
 	assert(QFile::remove(root));
+	assert(QFile::link(files, root));
+	assert(!ensureModelDirectory(files).isEmpty() && QFileInfo(root).isSymLink());
+	assert(QFile::remove(root));
+	assert(ensureModelDirectory(files).isEmpty() && QDir(root).exists());
 	assert(scan(files).models.isEmpty());
 	assert(QDir(root).exists());
 	writeFile(root + "/ignored.moc3", "MOC3");
 	writeFile(root + "/sample/texture.png", pngHeader(2048, 2048));
 	assert(scan(files).models.isEmpty());
 	writeFile(root + "/sample/model.moc3", "MOC3");
+	assert(ensureModelDirectory(files).isEmpty());
 	writeFile(root + "/sample/model.cdi3.json", "{}");
 	auto catalog = scan(files);
 	assert(catalog.models.size() == 1 && !catalog.models.first().valid());

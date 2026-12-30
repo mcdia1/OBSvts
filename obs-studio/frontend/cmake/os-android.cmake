@@ -284,7 +284,7 @@ add_subdirectory(
 
 # Offline face tracking and transparent scene source. The proprietary SDK is never fetched.
 find_package(Qt6 REQUIRED COMPONENTS Concurrent)
-target_link_libraries(obs-studio PRIVATE Qt6::Concurrent)
+target_link_libraries(obs-studio PRIVATE Qt6::Concurrent ${CMAKE_DL_LIBS})
 target_sources(
   obs-studio
   PRIVATE
@@ -293,7 +293,7 @@ target_sources(
     utility/Live2DModels.cpp
     utility/Live2DRenderer.cpp
 )
-set(OBS_CUBISM_SDK "$ENV{OBS_CUBISM_SDK}" CACHE PATH "Local Cubism SDK for Native 5-r.4")
+set(OBS_CUBISM_SDK "$ENV{OBS_CUBISM_SDK}" CACHE PATH "Local Cubism SDK for Native 5-r.6")
 if(OBS_CUBISM_SDK)
   set(cubism_core "${OBS_CUBISM_SDK}/Core/lib/android/${ANDROID_ABI}/libLive2DCubismCore.a")
   if(NOT EXISTS "${cubism_core}")
