@@ -28,7 +28,10 @@
 #include <QFileInfo>
 
 #ifdef __ANDROID__
+#include <utility/Live2DAndroid.hpp>
 #include "OBSAndroidPath.hpp"
+#include <utility/Live2DRenderer.hpp>
+#include <QTimer>
 #endif
 
 void OBSBasic::on_actionShow_Recordings_triggered()
@@ -243,6 +246,10 @@ void OBSBasic::StartRecording()
 			}
 		}
 	}
+	if (const auto error = live2d::startRecording(); !error.isEmpty()) {
+		OBSMessageBox::warning(this, QTStr("Output.StartRecordingFailed"), error);
+		return;
+	}
 #endif
 
 	OnEvent(OBS_FRONTEND_EVENT_RECORDING_STARTING);
@@ -257,6 +264,11 @@ void OBSBasic::StartRecording()
 		NotifyAndroidSoftwareEncoderFallback(false, true);
 #endif
 	}
+#ifdef __ANDROID__
+	else {
+		live2d::stopRecording();
+	}
+#endif
 }
 
 void OBSBasic::RecordStopping()
@@ -276,6 +288,10 @@ void OBSBasic::StopRecording()
 	SaveProject();
 
 	if (RecordingActive()) {
+#ifdef __ANDROID__
+		if (live2d::recordingWithFace())
+			live2d::stopCapture();
+#endif
 		outputHandler->StopRecording(recordingStopping);
 	}
 
@@ -330,6 +346,30 @@ void OBSBasic::RecordingStart()
 
 	recordingStopping = false;
 	OnEvent(OBS_FRONTEND_EVENT_RECORDING_STARTED);
+#ifdef __ANDROID__
+	if (live2d::recordingWithFace()) {
+		auto *monitor = new QTimer(this);
+		connect(monitor, &QTimer::timeout, this, [this, monitor, session = outputHandler->recordingSession,
+							       announced = false, reportedFailure = false]() mutable {
+			if (!outputHandler || outputHandler->recordingSession != session || !live2d::recordingWithFace()) {
+				monitor->deleteLater();
+			} else if (live2d::projectionLost()) {
+				monitor->deleteLater();
+				if (!recordingStopping)
+					StopRecording();
+			} else if (!live2d::capturing() && !reportedFailure) {
+				const auto reason = live2d::captureStatus();
+				if (!reason.isEmpty())
+					ShowStatusBarMessage(reason);
+				reportedFailure = true;
+			} else if (live2d::capturing() && live2d::trackingReady() && !announced) {
+				ShowStatusBarMessage(QStringLiteral("面捕和人物画面已就绪"));
+				announced = true;
+			}
+		});
+		monitor->start(500);
+	}
+#endif
 
 	if (!diskFullTimer->isActive()) {
 		diskFullTimer->start(1000);
@@ -342,6 +382,9 @@ void OBSBasic::RecordingStart()
 
 void OBSBasic::RecordingStop(int code, QString last_error)
 {
+#ifdef __ANDROID__
+	live2d::stopRecording();
+#endif
 	ui->statusbar->RecordingStopped();
 	emit RecordingStopped();
 

@@ -115,8 +115,13 @@ def _ensure_obs_dependencies(build_gradle: Path) -> None:
     if not build_gradle.is_file():
         return
     source = build_gradle.read_text(encoding="utf-8")
-    dep_line = "    implementation 'androidx.webkit:webkit:1.12.1' // OBS browser Client Hints"
-    if "androidx.webkit:webkit:" in source:
+    dependencies = {
+        "androidx.webkit:webkit:": "1.12.1",
+        "com.google.mediapipe:tasks-vision:": "0.10.26",
+    }
+    dep_line = "\n".join(f"    implementation '{artifact}{version}'"
+                         for artifact, version in dependencies.items() if artifact not in source)
+    if not dep_line:
         return
     anchor = "implementation 'androidx.core:core:"
     idx = source.find(anchor)

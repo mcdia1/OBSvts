@@ -96,6 +96,7 @@ public final class ObsForegroundService extends Service {
     private static final String INTENT_ACTION_STOP_RECORD = "com.obsproject.studio.action.STOP_RECORD";
     private static final String INTENT_ACTION_PAUSE_RECORD = "com.obsproject.studio.action.PAUSE_RECORD";
     private static final String INTENT_ACTION_RESUME_RECORD = "com.obsproject.studio.action.RESUME_RECORD";
+    private static final String INTENT_ACTION_STOP_FACE = "com.obsproject.studio.action.STOP_FACE";
     private static final String INTENT_ACTION_SAVE_REPLAY = "com.obsproject.studio.action.SAVE_REPLAY";
 
     /** 当前活动实例（onCreate 里赋值，onDestroy 清掉）；静态 describe() 靠它取活状态 */
@@ -136,6 +137,8 @@ public final class ObsForegroundService extends Service {
     private static int lastKeepScreenOnActivityHash = 0;
     private static boolean lastKeepScreenOnRequested = false;
 
+    // The native source watchdog does not own or enumerate the private analysis stream.
+    private static volatile long faceSession;
     private static volatile boolean cameraSourceActive;
     private static volatile boolean microphoneSourceActive;
 
@@ -152,6 +155,29 @@ public final class ObsForegroundService extends Service {
             retypeIfNeeded();
         return (camera && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ||
                 (microphone && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED);
+    }
+
+    static synchronized boolean acquireFaceForeground(Context app, long session) {
+        if (!appInForeground || !appIsForeground() || faceSession != 0)
+            return false;
+        faceSession = session;
+        if (instance != null) {
+            retypeIfNeeded();
+            return true;
+        }
+        if (startService(app, nativeRequested ? lastState : "capturing"))
+            return true;
+        faceSession = 0;
+        return false;
+    }
+
+    static synchronized void releaseFaceForeground(Context app, long session) {
+        if (faceSession != session) return;
+        faceSession = 0;
+        if (nativeRequested || ObsProjectionHost.projectionActive())
+            retypeIfNeeded();
+        else
+            stopService(app);
     }
 
     private static boolean appIsForeground() {
@@ -249,6 +275,8 @@ public final class ObsForegroundService extends Service {
                 pendingQuickActionAtMs = 0L;
             }
         }
+        if (clamped == LIFECYCLE_SHUTTING_DOWN)
+            ObsFaceCapture.stop();
         if (savedAppContext != null)
             ObsBaseTileService.requestAllTilesRefresh(savedAppContext, false);
         if (toDispatch != 0) {
@@ -334,7 +362,9 @@ public final class ObsForegroundService extends Service {
     }
 
     public static void setAppForeground(boolean active) {
+        if (appInForeground == active) return;
         appInForeground = active;
+        ObsFaceCapture.visibilityChanged(active);
     }
 
     static boolean isAppInForeground() {
@@ -504,9 +534,9 @@ public final class ObsForegroundService extends Service {
     }
 
     public static synchronized boolean stop(Context ctx) {
-        if (ObsProjectionHost.projectionActive()) {
+        if (ObsProjectionHost.projectionActive() || faceSession != 0) {
             nativeRequested = false;
-            lastState = "screen-capture";
+            lastState = ObsProjectionHost.projectionActive() ? "screen-capture" : "capturing";
             lastActionFlags = 0;
             retypeIfNeeded();
             return true;
@@ -626,6 +656,8 @@ public final class ObsForegroundService extends Service {
     @Override
     public int onStartCommand(Intent it, int flags, int startId) {
         final String action = (it != null) ? it.getAction() : null;
+        if (INTENT_ACTION_STOP_FACE.equals(action))
+            ObsFaceCapture.stop();
         final int quickAction = mapQuickAction(action);
         if (quickAction == 0 && it != null) {
             final String state = it.getStringExtra(EXTRA_STATE);
@@ -650,7 +682,7 @@ public final class ObsForegroundService extends Service {
             Log.i(TAG, "收到通知栏快捷操作 action=" + action + " code=" + quickAction);
             dispatchQuickAction(quickAction);
             synchronized (ObsForegroundService.class) {
-                if (!nativeRequested && !ObsProjectionHost.projectionActive()) {
+                if (!nativeRequested && faceSession == 0 && !ObsProjectionHost.projectionActive()) {
                     stopSelf(startId);
                     return START_NOT_STICKY;
                 }
@@ -667,7 +699,7 @@ public final class ObsForegroundService extends Service {
             pendingGen = pendingAfterPromoteGen;
             pendingAfterPromote = null;
             pendingAfterPromoteGen = 0;
-            if (!nativeRequested && !ObsProjectionHost.projectionActive()) {
+            if (!nativeRequested && faceSession == 0 && !ObsProjectionHost.projectionActive()) {
                 stopSelf(startId);
                 return START_NOT_STICKY;
             }
@@ -688,6 +720,7 @@ public final class ObsForegroundService extends Service {
     @Override
     public void onDestroy() {
         destroyedCount++;
+        ObsFaceCapture.stop();
         startPending = false;
         releaseWakeLock();
         if (nm != null)
@@ -715,6 +748,10 @@ public final class ObsForegroundService extends Service {
      * 只改这里不改清单 = 一到录屏就 SecurityException。
      */
     private boolean promoteToForeground() {
+        return promoteToForeground(faceSession);
+    }
+
+    private boolean promoteToForeground(long face) {
         /* Query projectionActive() (intent or token) rather than hasProjection() because the
          * mediaProjection foreground type must be active before getMediaProjection() is called. */
         final boolean projecting = ObsProjectionHost.projectionActive();
@@ -732,8 +769,9 @@ public final class ObsForegroundService extends Service {
         if (projecting)
             type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
         String typeName = projecting ? "specialUse|mediaProjection" : "specialUse";
-        boolean camera = cameraSourceActive && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-                && (promotedCamera || appIsForeground());
+        boolean camera = (cameraSourceActive || face != 0)
+                && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                && (promotedCamera || appIsForeground() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R);
         boolean microphone = microphoneSourceActive && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 && (promotedMicrophone || appIsForeground());
         if (camera) {
@@ -764,8 +802,19 @@ public final class ObsForegroundService extends Service {
             promotedMicrophone = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && microphone;
             lastError = "<none>";
             Log.i(TAG, "startForeground 类型=" + typeName);
+            if (face != 0)
+                ObsFaceCapture.foregroundChanged(face, camera, lastPromoteType);
             return true;
         } catch (Throwable t) {
+            if (face != 0) {
+                ObsFaceCapture.foregroundChanged(face, false, "<failed>");
+                // A while-in-use permission may disappear between the check and promotion.
+                // Preserve the existing recording/projection without retrying camera access.
+                if (camera && !cameraSourceActive && t instanceof SecurityException) {
+                    Log.w(TAG, "Camera foreground type rejected; dropping face capture", t);
+                    return promoteToForeground(0);
+                }
+            }
             lastError = "startForeground 抛异常: " + t;
             Log.e(TAG, lastError, t);
             return false;
@@ -840,12 +889,13 @@ public final class ObsForegroundService extends Service {
     }
 
     public static synchronized void projectionEnded() {
+        ObsFaceCapture.projectionEnded();
         syncAfterProjection(instance);
     }
 
     private static void syncAfterProjection(Context ctx) {
         if (ObsProjectionHost.projectionActive()) return;
-        if (nativeRequested) retypeIfNeeded();
+        if (nativeRequested || faceSession != 0) retypeIfNeeded();
         else if (ctx != null) stopService(ctx);
     }
 
@@ -974,6 +1024,18 @@ public final class ObsForegroundService extends Service {
          *   1) 开始/停止直播
          *   2) 开始/停止录制
          *   3) 回放缓存开启时显示“保存回放”；否则若当前录制支持暂停则显示“暂停/恢复录制” */
+        if (ObsFaceCapture.isDiagnostic()) {
+            final String label = "zh".equals(lctx.getResources().getConfiguration().getLocales().get(0).getLanguage())
+                    ? "停止面捕诊断" : "Stop camera test";
+            b.addAction(new Notification.Action.Builder(
+                    null, label, buildActionPendingIntent(INTENT_ACTION_STOP_FACE, 115)).build());
+        }
+        if (nativeActionReady && !quickActionsEnabled && faceSession != 0
+                && (lastActionFlags & ACTION_FLAG_RECORDING) != 0) {
+            b.addAction(new Notification.Action.Builder(
+                    null, lctx.getString(R.string.obs_keepalive_action_stop_record),
+                    buildActionPendingIntent(INTENT_ACTION_STOP_RECORD, 112)).build());
+        }
         if (nativeActionReady && quickActionsEnabled) {
             final QuickActionState qa = resolveQuickActionState(lastActionFlags);
 
@@ -997,6 +1059,8 @@ public final class ObsForegroundService extends Service {
                                     ? INTENT_ACTION_STOP_RECORD : INTENT_ACTION_START_RECORD,
                             qa.recordAction == ACTION_STOP_RECORD ? 112 : 102)).build());
 
+            if (ObsFaceCapture.isDiagnostic())
+                return b.build(); // camera test + stream + recording already use all three slots
             if (qa.canSaveReplay) {
                 final String replayLabel = lctx.getString(R.string.obs_keepalive_action_save_replay);
                 b.addAction(new Notification.Action.Builder(

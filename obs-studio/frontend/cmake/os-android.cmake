@@ -281,3 +281,36 @@ add_subdirectory(
   "${CMAKE_CURRENT_BINARY_DIR}/qt-android-platform-build"
 )
 
+
+# Offline face tracking and transparent scene source. The proprietary SDK is never fetched.
+find_package(Qt6 REQUIRED COMPONENTS Concurrent)
+target_link_libraries(obs-studio PRIVATE Qt6::Concurrent)
+target_sources(
+  obs-studio
+  PRIVATE
+    settings/Live2DSettings.cpp
+    utility/Live2DAndroid.cpp
+    utility/Live2DModels.cpp
+    utility/Live2DRenderer.cpp
+)
+set(OBS_CUBISM_SDK "$ENV{OBS_CUBISM_SDK}" CACHE PATH "Local Cubism SDK for Native 5-r.4")
+if(OBS_CUBISM_SDK)
+  set(cubism_core "${OBS_CUBISM_SDK}/Core/lib/android/${ANDROID_ABI}/libLive2DCubismCore.a")
+  if(NOT EXISTS "${cubism_core}")
+    message(FATAL_ERROR "Cubism Native Core not found at ${cubism_core}")
+  endif()
+  set(FRAMEWORK_SOURCE OpenGL)
+  add_subdirectory("${OBS_CUBISM_SDK}/Framework" "${CMAKE_CURRENT_BINARY_DIR}/cubism" EXCLUDE_FROM_ALL)
+  set_target_properties(Framework PROPERTIES COMPILE_WARNING_AS_ERROR OFF SYSTEM ON)
+  target_compile_definitions(Framework PUBLIC CSM_TARGET_ANDROID_ES2)
+  target_include_directories(Framework SYSTEM PUBLIC "${OBS_CUBISM_SDK}/Core/include")
+  target_sources(obs-studio PRIVATE utility/Live2DCubism.cpp)
+  target_compile_definitions(obs-studio PRIVATE OBS_CUBISM)
+  target_link_libraries(obs-studio PRIVATE Framework "${cubism_core}" GLESv3)
+  set(shader_dir "${OBS_CUBISM_SDK}/Framework/src/Rendering/OpenGL/Shaders/StandardES")
+  file(GLOB shaders CONFIGURE_DEPENDS "${shader_dir}/*.frag" "${shader_dir}/*.vert")
+  if(NOT shaders)
+    message(FATAL_ERROR "Missing Cubism GLES shaders in ${shader_dir}")
+  endif()
+  qt_add_resources(obs-studio "cubism_shaders" PREFIX "/cubism" BASE "${shader_dir}" FILES ${shaders})
+endif()

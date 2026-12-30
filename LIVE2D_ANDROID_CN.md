@@ -1,0 +1,85 @@
+# Android 离线面捕与 Live2D 开发版
+
+本次改动基于 [Keee7/OBS-for-Android](https://github.com/Keee7/OBS-for-Android) 的 main 提交 `52977834bf45ff84fcb53f624bab0d1d68d12158`。仓库默认包名为 `com.obsproject.studio`，最低 API 29、目标 API 35、编译 API 36，架构为 arm64-v8a。图形后端为 libobs-opengl 的 Android EGL / OpenGL ES。模型原尺寸上传核验需要 GLES 3.1 或更高版本。
+
+**交付的是开发源码。当前没有可安装的 APK，也没有真机通过记录。** 首要验收仍是切到游戏后 Camera2 连续产生新帧。安装后可先做下面的无模型测试。
+
+## 构建与资源
+
+按 [BUILDING_CN.md](BUILDING_CN.md) 安装完整工具链和依赖。默认构建含模型目录扫描、透明测试图、独立 Camera2 验证和 MediaPipe Tasks Vision 0.10.26，未附带 Cubism Core、推理文件或角色资源。构建阶段需要获取 Gradle 依赖。运行时的面捕与模型读取均使用本地文件。
+
+需要加载真实模型时，请先核实 OBS 的 GPL、Cubism SDK、推理模型及角色资源的授权和分发条件。使用已获授权且与 **Cubism Native 5-r.4** 匹配的本地 SDK，构建时设置环境变量，或在 CMake 配置时传入同名路径变量。
+
+```sh
+export OBS_CUBISM_SDK=/absolute/path/to/CubismSdkForNative
+bash scripts/ci-build-android.sh
+```
+
+SDK 根目录应包含 `Core/include/Live2DCubismCore.h`、`Core/lib/android/arm64-v8a/libLive2DCubismCore.a`、`Framework/CMakeLists.txt` 和 `Framework/src/Rendering/OpenGL/Shaders/StandardES/`。默认构建遇到真实模型会提示缺少 SDK 并禁用应用操作。切换 SDK 路径时应刷新 CMake 缓存。打包前请按仓库说明设置开发签名。
+
+进入「设置 → 常规 → 模型选择」创建目录。以页面显示的实际路径为准，应用通过 `getExternalFilesDir(null)` 读取当前安装包自己的目录。更改 applicationId、使用工作资料或多用户时路径会变化。卸载或清空数据前要备份模型和推理文件。
+
+```text
+/storage/emulated/0/Android/data/com.obsproject.studio/files/
+├── face_landmarker.task
+└── Live2DModels/
+    └── 角色名/
+        ├── avatar.moc3
+        ├── avatar.model3.json
+        └── textures/high/
+            ├── texture_00.png
+            └── texture_01.png
+```
+
+文件名和目录仅作示例。使用完整的自有模型包，保留原有层次。清单中的 FileReferences.Moc 指向核心，Textures 数组决定绑定顺序。支持中文、空格、同目录多个模型及多份清单。清单缺失时不会猜测贴图顺序。贴图按 PNG 文件头校验，任一边超过 4096 会阻止加载。面捕需要事先将本地 [Face Landmarker 模型](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/android) 放到上图所示位置。应用不会自动下载文件。
+
+## 先验证后台相机
+
+原相机源仍沿用 `OBSAndroidPermissions.cpp` 中的可见性判断，进入 Hidden/Suspended 后会在 `camera2-input.c` 的视频 tick 释放相机。新增 `ObsFaceCapture` 使用独立 ImageReader，在前台服务完成类型更新后打开前摄。它与普通相机源共用 `ObsCameraHost` 的设备互斥机制。分析流没有可见视频源，面捕无需申请悬浮窗权限。
+
+1. 连接待测手机，先开始记录日志。仅此验证步骤需要 ADB，录制本身无需电脑。
+   ```sh
+   adb logcat -v raw -s OBS-face:I > face.log
+   ```
+2. 在模型选择页点击「无模型后台相机验证」。允许相机权限后，若有提示再点一次。确认前台帧号增长，等待约 5 秒。
+3. 保持页面打开，直接切到游戏，持续至少 10 分 5 秒。切回 OBS 后再往返四次，每次在前、后台各停留至少 5 秒。不要按页面的「返回」，它会结束采集。
+4. 点「停止采集」或从通知停止诊断。等到 stop 日志后结束 logcat，执行下列命令。
+   ```sh
+   python3 scripts/tests/check-android-face-capture.py face.log
+   ```
+5. 检查前台服务类型、传感器时间戳、帧计数、断档和五次往返。记录手机、系统、游戏和相机占用指示是否消失。日志程序无法判断后台运行的是哪款游戏，也不能识别隐私开关造成的黑帧。
+
+## 场景与录制
+
+1. 添加屏幕捕获源并完成 Android 授权。需要游戏声音时启用允许采集的内部音频，需要人声时添加麦克风并授权。使用 OBS 现有的硬件 H.264 和混合 MP4 输出。应用不强制修改用户原来的输出格式、编码器、帧率或音频路由。
+2. 可先在模型选择页选择「透明测试图 → 应用模型 → 添加到当前场景」。它在场景右下角显示一个朝上的箭头，可检查方向、透明背景和叠加顺序。此操作会把当前选择切换为测试图并关闭面捕。再点添加不会在同一场景重复创建。游戏窗口不应出现人物、箭头或相机预览。
+3. 接入 SDK 后，点「重新扫描」选择候选项。棋盘格显示一次性读取的首帧，滑块用于放大检查。可展开参数绑定，将标准通道改为实际参数 ID 或禁用，并选择手动锁定表情。点击「应用模型」后复用预览纹理，已有来源共享新模型，保留场景变换。返回会释放未应用候选。重启时核对保存的清单和核心相对路径，不会自动换成其他模型。
+4. 正视镜头，点「校准当前模型」，按提示保持两秒、闭双眼、张嘴、向两侧转头。完成后停止采集，打开「录制时开启面捕」。校准按清单保存。默认使用 CPU，可另测 GPU。保守模式请求 320×240 / 15 FPS、人物 512 / 24 FPS，均衡模式请求 640×480 / 20 FPS、人物 768 / 30 FPS。更改档位后重新应用模型。摄像头实际尺寸以设备支持为准。
+5. 从可见的 OBS 页面开始录制。若系统要求权限，完成授权后再次点击录制。出现「面捕和人物画面已就绪」后再切到游戏。面捕线程只保留一个在途推理输入，掉脸后先保持 300 毫秒，再用 500 毫秒回到中立。相机异常时录屏继续，角色可待机。投屏被撤销时请求停录。停录时若没有直播或回放缓存共享投屏会话，将释放投屏授权。
+6. 通过 OBS 或通知停止录制。回放检查开头和结尾的声音同步、透明边缘和旋转后的场景位置。若应用禁止内部音频捕获，应单独记录。检查全片没有真人画面。
+
+## 验证记录
+
+从仓库根目录运行以下主机测试。依赖 JDK 21、C++17、pkg-config、Qt 6 Core / Gui / Widgets / Concurrent、SIMDe、Mesa EGL 和 GLES 开发包。
+
+```sh
+python3 scripts/tests/live2d-models/run.py
+python3 scripts/tests/live2d-renderer/run.py
+python3 scripts/tests/live2d-textures/run.py
+python3 scripts/tests/live2d-signals/run.py
+python3 scripts/tests/test-android-face-capture.py
+python3 scripts/tests/check-android-face-capture.py --self-test
+python3 scripts/tests/test-android-settings-lazy.py
+```
+
+| 本次检查 | 结果与边界 |
+| --- | --- |
+| Qt 6.8.2 主机测试 | 目录、贴图索引、越界、恢复与错误提示测试通过。离屏 Qt 对话框测试覆盖空目录、应用、取消。模拟 OBS 纹理对象验证失败回滚及连续十次切换释放。 |
+| Mesa llvmpipe GLES 3.2 | 实际 PNG 解码、上传、边缘像素回读、预乘 Alpha 和 GL 状态恢复通过。覆盖 2048²、4096×2048、两张同时驻留的 4096² 和 4097×4096 拒绝。 |
+| JDK 21 | 通道映射前的滤波、丢脸恢复、五步校准、坏配置回退测试通过。Camera2 生命周期使用测试替身，日志检查使用合成数据。 |
+| 原有设置页 | 10 项静态检查、12 项状态机回归检查通过。Qt 6.12.1 Gradle 模板重复注入依赖检查通过。 |
+| Android 编译检查 | 使用 API 36、MediaPipe 和 AndroidX WebKit 的实际库及临时 R 资源声明编译 Java 宿主。NDK r30 和 Qt 6.12.1 将新增 C++ 单元编译为 ARM64 对象。可选适配器使用官方 Framework 5-r.4 头文件和临时 Core 类型声明，未链接真实 Core。 |
+
+本机没有完整 Qt 宿主工具链、全套 OBS 原生依赖、已授权的 Cubism Core、真实模型或连接的 Android 设备。完整 APK 构建、模型变形与遮罩、校准轴向、飞行模式推理、后台十分钟、通知停录、投屏撤销、音画同步及 MP4 封装均待验证。当前预览为待机首帧，未实现持续播放预览、VTS 配置导入、热降级或 EGL 上下文丢失后的自动资源重建。
+
+在 Adreno 725 上分别运行仅游戏、游戏加录屏、游戏加录屏和面捕三组，每组 30 分钟，分冷机和末五分钟统计。记录游戏帧时间、录像掉帧率、推理与采集到角色纹理延迟 P95、峰值内存和温度。当前日志只给出采样时间、推理回调耗时和渲染帧数，无法据此推断完整端到端 P95。目标掉帧率低于 1%、延迟 P95 低于 150 毫秒，均未实测。

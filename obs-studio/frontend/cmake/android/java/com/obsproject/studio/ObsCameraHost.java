@@ -35,6 +35,7 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * Unified, non-blocking, per-session Java Camera2 bridge for both regular and constrained high-speed sessions.
@@ -93,6 +94,7 @@ public final class ObsCameraHost {
         final boolean highSpeed;
         final boolean fpsIsSessionKey;
         final int dynamicRange;
+        final Consumer<String> analysisFailure;
         final Object lock = new Object();
 
         Surface surface;
@@ -104,7 +106,9 @@ public final class ObsCameraHost {
         volatile String error = "";
 
         SessionState(long id, CameraManager manager, String cameraId, Surface surface, int fpsLo, int fpsHi,
-                boolean highSpeed, boolean fpsIsSessionKey, float zoomRatio, int dynamicRange) {
+                boolean highSpeed, boolean fpsIsSessionKey, float zoomRatio, int dynamicRange,
+                Consumer<String> analysisFailure) {
+            this.analysisFailure = analysisFailure;
             this.id = id;
             this.manager = manager;
             this.cameraId = cameraId;
@@ -133,6 +137,12 @@ public final class ObsCameraHost {
     private static void publishStateLocked(SessionState st, int state) {
         if (st.closed) return;
         st.state = state;
+        // Private ImageReader sessions have no native source or JNI state slot.
+        if (st.analysisFailure != null) {
+            if (state == FAILURE_RETRY || state == FAILURE_OUTPUT)
+                st.analysisFailure.accept(st.error);
+            return;
+        }
         try {
             nativeOnSessionState(st.id, state);
         } catch (UnsatisfiedLinkError ignored) {
@@ -537,6 +547,18 @@ public final class ObsCameraHost {
     @SuppressLint("MissingPermission")
     public static long start(Context ctx, String cameraId, Surface surface, int fpsLo, int fpsHi,
             boolean highSpeed, boolean fpsIsSessionKey, float zoomRatio, int dynamicRange) {
+        return start(ctx, cameraId, surface, fpsLo, fpsHi, highSpeed, fpsIsSessionKey, zoomRatio, dynamicRange, null);
+    }
+
+    // Use the same owner queue as regular sources. Never open a second connection to a busy lens.
+    static long startAnalysis(Context ctx, String cameraId, Surface surface, int fpsLo, int fpsHi,
+            Consumer<String> failure) {
+        return start(ctx, cameraId, surface, fpsLo, fpsHi, false, false, 1f, DR_SDR, failure);
+    }
+
+    private static long start(Context ctx, String cameraId, Surface surface, int fpsLo, int fpsHi,
+            boolean highSpeed, boolean fpsIsSessionKey, float zoomRatio, int dynamicRange,
+            Consumer<String> analysisFailure) {
         if (ctx == null || cameraId == null || cameraId.isEmpty() || surface == null || !surface.isValid()) {
             Log.w(TAG, "start rejected: invalid arguments (ctx/cameraId/surface)");
             return 0L;
@@ -561,7 +583,8 @@ public final class ObsCameraHost {
         final Handler handler = ensureHandler();
         final long id = NEXT_ID.incrementAndGet();
         final SessionState st = new SessionState(
-                id, manager, cameraId, surface, fpsLo, fpsHi, highSpeed, fpsIsSessionKey, zoomRatio, effectiveDr);
+                id, manager, cameraId, surface, fpsLo, fpsHi, highSpeed, fpsIsSessionKey, zoomRatio,
+                effectiveDr, analysisFailure);
         SESSIONS.put(id, st);
 
         if (!handler.post(() -> startOnHandler(st, handler))) {
@@ -579,6 +602,8 @@ public final class ObsCameraHost {
             final SessionState waiting = PENDING.get(st.cameraId);
             if ((!owner.closed && (owner.state == STARTING || owner.state == CAPTURING))
                     || (waiting != null && !waiting.closed)) {
+                if (owner.analysisFailure != null && st.analysisFailure == null)
+                    ObsFaceCapture.reportConflict();
                 failSession(st, FAILURE_RETRY, "camera busy: " + st.cameraId);
             } else {
                 PENDING.put(st.cameraId, st);

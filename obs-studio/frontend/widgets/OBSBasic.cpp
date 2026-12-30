@@ -26,6 +26,7 @@
 #include "plugin-manager/PluginManager.hpp"
 
 #ifdef __ANDROID__
+#include <utility/Live2DAndroid.hpp>
 #include <utility/AndroidCodecCapabilities.hpp>
 #include <utility/AndroidJniContext.hpp>
 #include "OBSAndroidAudio.hpp"
@@ -434,8 +435,12 @@ OBSBasic::OBSBasic(QWidget *parent) : OBSMainWindow(parent), undo_s(ui), ui(new 
 			QMetaObject::invokeMethod(
 				qGuiApp,
 				[] {
-					if (auto *main = OBSBasic::Get())
+					if (auto *main = OBSBasic::Get()) {
 						main->SyncAndroidKeepAlive();
+						if (live2d::projectionLost() && main->RecordingActive() &&
+						    !main->recordingStopping)
+							main->StopRecording();
+					}
 				},
 				Qt::QueuedConnection);
 		}),
@@ -1517,6 +1522,7 @@ void OBSBasic::OBSInit()
 
 #ifdef __ANDROID__
 	OBSAndroidRegisterCodecQuery();
+	live2d::initialize(this);
 #endif
 	App()->loadAppModules();
 #ifdef __ANDROID__

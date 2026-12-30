@@ -15,6 +15,7 @@ from zipfile import BadZipFile, ZipFile
 
 REQUIRED = {
     'libobs_arm64-v8a.so': set(),
+    'libmediapipe_tasks_vision_jni.so': set(),
     'liblibobs.so': {'obs_android_get_java_vm', 'obs_android_set_java_vm',
                      'obs_android_host_plugin_abi_version',
                      'obs_source_draw_async_frame', 'obs_android_screen_request_consent',
@@ -54,7 +55,8 @@ CLASSES = (b'Lcom/obsproject/studio/ObsCodecCapabilities;', b'Lcom/obsproject/st
            b'Lcom/obsproject/studio/ObsStorageHost;', b'Lcom/obsproject/studio/ObsProjectionHost;',
            b'Lcom/obsproject/studio/ObsProjectionConsentActivity;', b'Lcom/obsproject/studio/ObsProjectionAudio;',
            b'Lcom/obsproject/studio/ObsProjectionSession;',
-           b'Lcom/obsproject/studio/ObsCameraHost;',
+           b'Lcom/obsproject/studio/ObsCameraHost;', b'Lcom/obsproject/studio/ObsFaceCapture;',
+           b'Lcom/obsproject/studio/ObsFaceAnalyzer;', b'Lcom/google/mediapipe/tasks/vision/facelandmarker/FaceLandmarker;',
            b'Lcom/obsproject/studio/ObsForegroundService;', b'Lcom/obsproject/studio/ObsFloatingControlsHost;',
            b'Lcom/obsproject/studio/ObsBaseTileService;', b'Lcom/obsproject/studio/ObsRecordTileService;',
            b'Lcom/obsproject/studio/ObsStreamTileService;', b'Lcom/obsproject/studio/ObsReplayTileService;',
@@ -400,9 +402,10 @@ def main():
                 if not check_elf_header(payload):
                     errors.append(path + ' is not little-endian AArch64 ELF64')
                 if args.native_dir:
-                    # Qt/runtime binaries and optional prebuilt libndi.so come from SDKs.
+                    # Qt, MediaPipe (AAR) and optional NDI binaries come from external SDKs.
                     # Project binaries must match a fresh compiler output, never a packaging cache.
-                    external = short.startswith(('libQt', 'libplugins_')) or short in ('libc++_shared.so', 'libndi.so')
+                    external = short.startswith(('libQt', 'libplugins_')) or short in (
+                        'libc++_shared.so', 'libndi.so', 'libmediapipe_tasks_vision_jni.so')
                     if not external:
                         candidates = [p for p in args.native_dir.rglob(short) if p.is_file()
                                       and not any(part in ('android-build', 'android-package-source', 'rundir')

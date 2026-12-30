@@ -23,6 +23,7 @@
 #include <utility/OBSEventFilter.hpp>
 #include <utility/OBSProxyStyle.hpp>
 #ifdef __ANDROID__
+#include <utility/Live2DAndroid.hpp>
 #include <obs-android-plugin-abi.h>
 #include <utility/AndroidRuntimeBootstrap.hpp> /* EnsureAndroidPluginBinaries()：装载前解插件 .so */
 #include <utility/OBSAndroidPluginStore.hpp>
@@ -2199,6 +2200,9 @@ void OBSApp::applicationShutdown() noexcept
 	os_inhibit_sleep_destroy(sleepInhibitor);
 
 	if (libobs_initialized) {
+#ifdef __ANDROID__
+		live2d::shutdown();
+#endif
 		obs_shutdown();
 #ifdef __ANDROID__
 		OBSAndroidUiProfilerFlush("shutdown");

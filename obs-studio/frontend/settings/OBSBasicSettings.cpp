@@ -29,6 +29,7 @@
 #endif
 #include <utility/audio-encoders.hpp>
 #ifdef __ANDROID__
+#include <utility/Live2DAndroid.hpp>
 #include <utility/AndroidCodecCapabilities.hpp>
 #include <widgets/OBSAndroidDisplay.hpp>
 #include <widgets/OBSAndroidKeepAlive.hpp>
@@ -402,6 +403,7 @@ OBSBasicSettings::OBSBasicSettings(QWidget *parent)
 	HookWidget(ui->replayWhileStreaming, CHECK_CHANGED,  GENERAL_CHANGED);
 	HookWidget(ui->keepReplayStreamStops,CHECK_CHANGED,  GENERAL_CHANGED);
 #ifdef __ANDROID__
+	live2d::addSettingsRow(ui->groupBox_15, ui->formLayout_32);
 	androidUiRefreshRate = new QComboBox(ui->groupBox_15);
 	androidUiRefreshRate->setObjectName(QStringLiteral("androidUiRefreshRate"));
 	if (ui->formLayout_32) {
