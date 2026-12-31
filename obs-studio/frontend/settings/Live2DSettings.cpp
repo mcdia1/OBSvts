@@ -21,6 +21,8 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSlider>
+#include <QSpinBox>
+#include <algorithm>
 #include <QStandardPaths>
 #include <QTimer>
 #include <QtConcurrentRun>
@@ -52,6 +54,107 @@ QString title()
 		return QStringLiteral("未选择");
 	}
 	return loadError.isEmpty() ? name : name + QStringLiteral(" · 请重新选择");
+}
+
+// All camera ownership transitions run on the Qt UI thread. A diagnostic or
+// calibration session belongs to its dialog, never to the live scene.
+struct ActiveSources {
+	bool avatar = false;
+	bool screen = false;
+};
+
+ActiveSources activeSources()
+{
+	ActiveSources sources;
+	obs_enum_sources(
+		[](void *opaque, obs_source_t *source) {
+			if (obs_source_active(source) && !obs_source_removed(source)) {
+				auto &active = *static_cast<ActiveSources *>(opaque);
+				const auto id = obs_source_get_id(source);
+				active.avatar |= qstrcmp(id, sourceId) == 0;
+				active.screen |= qstrcmp(id, "android_screen_capture") == 0;
+			}
+			return true;
+		},
+		&sources);
+	return sources;
+}
+
+struct LiveCamera {
+	QString model;
+	qint64 session = 0;
+	bool enabled = true;
+	bool appliedInPicker = false;
+	bool attempted = false;
+	bool waitingPermission = false;
+	bool usesProjection = false;
+
+	bool running() const { return session && session == sessionId(); }
+
+	void stop()
+	{
+		if (running())
+			stopCapture();
+		session = 0;
+		attempted = false;
+	}
+
+	bool start()
+	{
+		if (running())
+			return true;
+		if (capturing() || model.isEmpty() || !enabled)
+			return false;
+		// Only ask once on denial. A permission grant can resume the pending request.
+		if (waitingPermission && !cameraAuthorized())
+			return false;
+		waitingPermission = !cameraAuthorized();
+		attempted = true;
+		auto s = preferences();
+		if (!startCapture(false, s.value("balanced").toBool(), s.value("gpu").toBool(), model, false))
+			return false;
+		waitingPermission = false;
+		session = sessionId();
+		setCaptureRecording(recording && usesProjection);
+		return running();
+	}
+
+	void sync()
+	{
+		if (!initialized || model.isEmpty() || !enabled)
+			return;
+		const bool foreground = QGuiApplication::applicationState() == Qt::ApplicationActive;
+		const bool visible = appliedInPicker || activeSources().avatar;
+		if (!visible || (!foreground && !recording && !obs_frontend_streaming_active())) {
+			stop();
+			return;
+		}
+		// Avoid retry loops when the user has stopped capture or the camera fails.
+		if (!foreground || running() || capturing())
+			return;
+		if (!attempted || (waitingPermission && cameraAuthorized()))
+			start();
+	}
+
+	void applied(const QString &path, bool picker)
+	{
+		stop();
+		model = path;
+		appliedInPicker = picker && !path.isEmpty();
+		sync();
+	}
+};
+
+LiveCamera live;
+
+QStringList savedBindings(QSettings &s, const QString &prefix)
+{
+	auto ids = s.value(prefix + "bindings").toStringList();
+	// Older versions stored empty slots even for unrecognized legacy IDs.
+	if (!s.contains(prefix + "bindingsVersion") &&
+	    std::all_of(ids.cbegin(), ids.cend(), [](const QString &id) { return id.isEmpty(); }))
+		ids.clear();
+	return ids;
 }
 
 bool containsAvatar(obs_scene_t *scene)
@@ -113,6 +216,7 @@ public:
 		}
 		int side = qMin(width(), height()) * zoom / 100;
 		if (!frame.isNull()) {
+			p.setRenderHint(QPainter::SmoothPixmapTransform);
 			p.drawImage(QRect((width() - side) / 2, (height() - side) / 2, side, side), frame);
 		}
 	}
@@ -135,6 +239,7 @@ class Picker final : public QDialog {
 	QPushButton *commit, *add, *diagnose, *calibrate, *copyPath;
 	QCheckBox *track, *balanced, *gpu;
 	QComboBox *expression;
+	QSpinBox *renderSize;
 	QList<QComboBox *> bindings;
 	Checker *preview;
 	Scan catalog;
@@ -246,6 +351,7 @@ class Picker final : public QDialog {
 		const auto ticket = request;
 		const auto dir = filesDir();
 		const bool quality = balanced->isChecked();
+		const int side = renderSize->value();
 		const auto bytes = model.textureBytes();
 		message(marker ? QStringLiteral("正在生成透明测试图…")
 			       : QStringLiteral("正在加载 %1 张贴图（约 %2 MiB）并渲染首帧…")
@@ -257,7 +363,7 @@ class Picker final : public QDialog {
 				return prepare(ticket,
 					       marker ? Model{}
 						      : revalidate(dir, model.relativePath, model.relativeCore),
-					       marker, quality);
+					       marker, quality, side);
 			},
 			[this, ticket](const Preview &p) {
 				if (ticket != request) {
@@ -271,12 +377,12 @@ class Picker final : public QDialog {
 				}
 				auto s = preferences();
 				auto prefix = profile(selected.relativePath);
-				auto ids = s.value(prefix + "bindings").toStringList();
+				auto ids = savedBindings(s, prefix);
 				for (int i = 0; i < bindings.size(); ++i) {
 					auto combo = bindings[i];
 					combo->addItem(QStringLiteral("禁用"));
 					combo->addItems(p.parameters);
-					combo->setCurrentIndex(qMax(0, combo->findText(ids.value(i, channels[i]))));
+					combo->setCurrentIndex(qMax(0, combo->findText(parameterBinding(p.parameters, ids, i))));
 				}
 				expression->addItem(QStringLiteral("关闭"));
 				expression->addItems(p.expressions);
@@ -295,8 +401,8 @@ class Picker final : public QDialog {
 			ids << (combo->currentIndex() > 0 ? combo->currentText() : QString());
 		}
 		int exp = expression->currentIndex();
-		if (capturing()) {
-			message(QStringLiteral("请先停止采集再应用模型"));
+		if (recording || (capturing() && !live.running())) {
+			message(QStringLiteral("请先停止录制、校准或相机验证再应用模型"));
 			return;
 		}
 		if (!apply(request, ids, exp)) {
@@ -310,13 +416,13 @@ class Picker final : public QDialog {
 		s.setValue("manifest", selected.relativePath);
 		s.setValue("core", selected.relativeCore);
 		s.setValue("balanced", balanced->isChecked());
+		s.setValue("renderSize", renderSize->value());
 		auto prefix = profile(selected.relativePath);
 		s.setValue(prefix + "bindings", ids);
+		s.setValue(prefix + "bindingsVersion", 1);
 		s.setValue(prefix + "expression", exp);
-		if (test) {
-			track->setChecked(false);
-		}
 		s.sync();
+		live.applied(selected.relativePath, true);
 		loadError.clear();
 		request = 0;
 		commit->setEnabled(false);
@@ -336,13 +442,19 @@ class Picker final : public QDialog {
 
 	void toggle(bool diagnostic)
 	{
+		if (recording)
+			return;
+		if (live.running())
+			live.stop();
 		if (capturing()) {
 			if (ownCapture && ownCapture == sessionId()) {
 				stopCapture();
 			}
 			ownCapture = 0;
+			live.attempted = false;
 			return;
 		}
+		live.attempted = false;
 		ownCapture = startCapture(diagnostic, balanced->isChecked(), gpu->isChecked(),
 					  preferences().value("manifest").toString(), !diagnostic)
 				     ? sessionId()
@@ -378,6 +490,27 @@ public:
 		};
 		label(cubismAvailable() ? QStringLiteral("Cubism Native 已就绪 · 请选择本地模型")
 					: QStringLiteral("此安装包不含 Cubism Core，仅支持文件检查、透明测试图和相机验证。"));
+		auto *resolution = new QHBoxLayout;
+		layout->addLayout(resolution);
+		resolution->addWidget(new QLabel(QStringLiteral("模型渲染边长")));
+		renderSize = new QSpinBox;
+		renderSize->setObjectName(QStringLiteral("live2dRenderSize"));
+		renderSize->setRange(minRenderSize, maxRenderSize);
+		renderSize->setSuffix(QStringLiteral(" px"));
+		renderSize->setKeyboardTracking(false);
+		renderSize->setSingleStep(128);
+		renderSize->setValue(preferences().value("renderSize", defaultRenderSize).toInt());
+		resolution->addWidget(renderSize, 1);
+		for (int side : {1080, 1920, 2560, 4096}) {
+			auto *preset = button(resolution, QString::number(side));
+			connect(preset, &QPushButton::clicked, this, [this, side] { renderSize->setValue(side); });
+		}
+		track = new QCheckBox(QStringLiteral("模型启用时自动打开前摄实时面捕"));
+		track->setObjectName(QStringLiteral("live2dAutoTrack"));
+		track->setChecked(live.enabled);
+		layout->addWidget(track);
+		camera = label({});
+		label(QStringLiteral("面捕无需添加相机源。若已添加内置摄像头，请隐藏该来源以免录入真人画面。"));
 		location = label({});
 		auto *actions = new QHBoxLayout;
 		layout->addLayout(actions);
@@ -420,14 +553,31 @@ public:
 		auto *expand = button(layout, QStringLiteral("展开 / 收起参数绑定与表情"));
 		connect(expand, &QPushButton::clicked, params, [params] { params->setVisible(params->isHidden()); });
 		layout->addWidget(params);
-		balanced = new QCheckBox(QStringLiteral("均衡模式 · 640×480 面捕 / 768 人物纹理（重新应用生效）"));
+		balanced = new QCheckBox(QStringLiteral("均衡模式 · 640×480 面捕 / 30 FPS（与模型渲染边长独立）"));
 		balanced->setChecked(preferences().value("balanced", false).toBool());
 		layout->addWidget(balanced);
-		connect(balanced, &QCheckBox::toggled, this, [this] {
+		auto refreshPreview = [this] {
 			if (test || selected.valid()) {
 				select(selected, test);
+			} else if (hasAvatar()) {
+				auto s = preferences();
+				if (s.value("marker").toBool()) {
+					select({}, true);
+					return;
+				}
+				for (int i = 0; i < catalog.models.size(); ++i) {
+					const auto &model = catalog.models.at(i);
+					if (model.relativePath == s.value("manifest").toString() &&
+					    model.relativeCore == s.value("core").toString()) {
+						list->setCurrentRow(i);
+						select(model, false);
+						return;
+					}
+				}
 			}
-		});
+		};
+		connect(renderSize, &QSpinBox::valueChanged, this, refreshPreview);
+		connect(balanced, &QCheckBox::toggled, this, refreshPreview);
 		// Keep the current action and the first line of any error visible on short landscape screens.
 		status = new QLabel;
 		status->setObjectName(QStringLiteral("live2dStatus"));
@@ -443,22 +593,22 @@ public:
 		connect(back, &QPushButton::clicked, this, &QDialog::reject);
 		connect(commit, &QPushButton::clicked, this, &Picker::save);
 		connect(add, &QPushButton::clicked, this, [this] { message(addToScene()); });
-		track = new QCheckBox(QStringLiteral("录制时开启面捕"));
 		gpu = new QCheckBox(QStringLiteral("使用 GPU 推理（默认 CPU）"));
-		for (const auto &entry : {std::make_pair(track, "track"), std::make_pair(gpu, "gpu")}) {
-			layout->addWidget(entry.first);
-			entry.first->setChecked(preferences().value(entry.second, false).toBool());
-			connect(entry.first, &QCheckBox::toggled, this,
-				[key = entry.second](bool on) { preferences().setValue(key, on); });
-		}
-		connect(track, &QCheckBox::toggled, this, [](bool on) {
-			if (!on && recording) {
-				stopCapture();
-			}
+		layout->addWidget(gpu);
+		gpu->setChecked(preferences().value("gpu", false).toBool());
+		connect(gpu, &QCheckBox::toggled, this, [](bool on) {
+			preferences().setValue("gpu", on);
+			live.stop();
+			live.sync();
 		});
-		label(QStringLiteral(
-			"推理文件放在 Live2DModels 的上一级目录，文件名为 face_landmarker.task。校准和后台验证会使用前摄，返回时停止。"));
-		camera = label({});
+		connect(track, &QCheckBox::toggled, this, [](bool on) {
+			preferences().setValue("autoTrack", on);
+			live.enabled = on;
+			live.stop();
+			live.waitingPermission = false;
+			live.sync();
+		});
+		label(QStringLiteral("模型分辨率和均衡模式需确认应用。校准或诊断会临时接管前摄，结束后恢复实时面捕。"));
 		calibrate = button(layout, QStringLiteral("校准当前模型"));
 		diagnose = button(layout, QStringLiteral("无模型后台相机验证"));
 		connect(diagnose, &QPushButton::clicked, this, [this] { toggle(true); });
@@ -469,12 +619,18 @@ public:
 			if (ownCapture != sessionId()) {
 				ownCapture = 0;
 			}
-			camera->setText(captureStatus());
+			auto state = captureStatus();
+			if (!busy && !live.enabled)
+				state = QStringLiteral("自动面捕已关闭");
+			else if (!busy && !live.model.isEmpty() && live.attempted && !state.isEmpty())
+				state += QStringLiteral(" · 可关闭再开启自动面捕以重试");
+			camera->setText(state);
 			diagnose->setText(busy && ownCapture ? QStringLiteral("停止采集")
 							     : QStringLiteral("无模型后台相机验证"));
-			diagnose->setEnabled(!recording && (!busy || ownCapture));
-			calibrate->setEnabled(!recording && !busy && hasModel());
-			track->setEnabled(hasModel() || track->isChecked());
+			diagnose->setEnabled(!recording && (!busy || ownCapture || live.running()));
+			calibrate->setEnabled(!recording && (!busy || live.running()) && hasModel());
+			track->setEnabled(!recording && !ownCapture);
+			gpu->setEnabled(!recording && !ownCapture);
 		};
 		connect(timer, &QTimer::timeout, this, updateStatus);
 		timer->start(350);
@@ -486,9 +642,10 @@ public:
 		if (request) {
 			newRequest();
 		}
-		if (ownCapture && ownCapture == sessionId()) {
+		if (ownCapture && ownCapture == sessionId())
 			stopCapture();
-		}
+		live.appliedInPicker = false;
+		live.sync();
 	}
 };
 } // namespace
@@ -497,6 +654,11 @@ void initialize(QWidget *main)
 {
 	registerSource();
 	initialized = true;
+	live = {};
+	live.enabled = preferences().value("autoTrack", true).toBool();
+	auto *watch = new QTimer(main);
+	QObject::connect(watch, &QTimer::timeout, main, [] { live.sync(); });
+	watch->start(400);
 	workers.setMaxThreadCount(1);
 	// Prepare the drop folder even on a fresh install. External storage can become
 	// available again while OBS is in the background, so resolve its path anew.
@@ -513,6 +675,9 @@ void initialize(QWidget *main)
 			 [prepareStorage](Qt::ApplicationState state) {
 				 if (initialized && state == Qt::ApplicationActive)
 					 prepareStorage(filesDir());
+				 // Android can suspend Qt timers as soon as the app is hidden.
+				 if (state == Qt::ApplicationHidden || state == Qt::ApplicationSuspended)
+					 live.sync();
 			 });
 
 	auto s = preferences();
@@ -523,9 +688,10 @@ void initialize(QWidget *main)
 		return;
 	}
 	const bool balanced = s.value("balanced").toBool();
+	const int side = qBound(minRenderSize, s.value("renderSize", defaultRenderSize).toInt(), maxRenderSize);
 	const auto ticket = newRequest();
 	run(
-		main, [=] { return prepare(ticket, marker ? Model{} : revalidate(dir, path, core), marker, balanced); },
+		main, [=] { return prepare(ticket, marker ? Model{} : revalidate(dir, path, core), marker, balanced, side); },
 		[ticket, path](const Preview &p) {
 			if (!initialized) {
 				return;
@@ -539,8 +705,8 @@ void initialize(QWidget *main)
 				blog(LOG_WARNING, "[Live2D] %s", qUtf8Printable(loadError));
 			} else if (!p.image.isNull()) {
 				const auto prefix = profile(path);
-				apply(ticket, s.value(prefix + "bindings").toStringList(),
-				      s.value(prefix + "expression").toInt());
+				if (apply(ticket, savedBindings(s, prefix), s.value(prefix + "expression").toInt()))
+					live.applied(path, false);
 			}
 		});
 }
@@ -589,55 +755,24 @@ void addSettingsRow(QWidget *parent, QFormLayout *form, QHBoxLayout *mainLayout,
 
 QString startRecording()
 {
-	auto s = preferences();
-	if (!s.value("track").toBool()) {
+	if (!live.enabled || !hasModel())
 		return {};
-	}
-	struct Sources {
-		bool avatar = false;
-		bool screen = false;
-	} sources;
-	obs_enum_sources(
-		[](void *opaque, obs_source_t *source) {
-			if (obs_source_active(source) && !obs_source_removed(source)) {
-				auto &active = *static_cast<Sources *>(opaque);
-				const auto id = obs_source_get_id(source);
-				active.avatar |= qstrcmp(id, sourceId) == 0;
-				active.screen |= qstrcmp(id, "android_screen_capture") == 0;
-			}
-			return true;
-		},
-		&sources);
-	if (!sources.avatar) {
+	const auto sources = activeSources();
+	if (!sources.avatar)
 		return {};
-	}
-	if (!hasModel()) {
-		return QStringLiteral("请先在设置中应用可用模型，或关闭面捕");
-	}
-	if (!sources.screen) {
-		return QStringLiteral("请在当前场景添加并显示屏幕捕获源");
-	}
-	if (capturing()) {
+	if (capturing() && !live.running())
 		return QStringLiteral("请先结束校准或相机验证");
-	}
-	const auto dir = filesDir();
-	if (dir.isEmpty()) {
-		return QStringLiteral("外部存储不可用，请重试");
-	}
-	const QFileInfo task(dir + "/face_landmarker.task");
-	if (!task.isFile() || !task.isReadable() || task.size() == 0 || task.size() > 64LL * 1024 * 1024) {
-		return QStringLiteral("请先离线放入有效的推理文件：") + task.absoluteFilePath();
-	}
-	if (!projectionAvailable()) {
+	if (sources.screen && !projectionAvailable()) {
 		requestProjection();
 		return QStringLiteral("请完成屏幕捕获授权后再次开始录制");
 	}
-	if (!startCapture(false, s.value("balanced").toBool(), s.value("gpu").toBool(), s.value("manifest").toString(),
-			  false)) {
-		auto error = captureStatus();
+	if (!live.start()) {
+		const auto error = captureStatus();
 		return error.isEmpty() ? QStringLiteral("请从 OBS 前台启动相机") : error;
 	}
 	recording = true;
+	live.usesProjection = sources.screen;
+	setCaptureRecording(sources.screen);
 	return {};
 }
 
@@ -648,19 +783,21 @@ bool recordingWithFace()
 
 bool projectionLost()
 {
-	return recording && !projectionAvailable();
+	return recording && live.usesProjection && !projectionAvailable();
 }
 
 void stopRecording()
 {
-	if (!recording) {
+	if (!recording)
 		return;
-	}
 	recording = false;
-	stopCapture();
-	if (!obs_frontend_streaming_active() && !obs_frontend_replay_buffer_active() && projectionAvailable()) {
+	if (live.running())
+		setCaptureRecording(false);
+	const bool projected = live.usesProjection;
+	live.usesProjection = false;
+	if (projected && !obs_frontend_streaming_active() && !obs_frontend_replay_buffer_active() && projectionAvailable())
 		releaseProjection();
-	}
+	live.sync();
 }
 
 void shutdown()

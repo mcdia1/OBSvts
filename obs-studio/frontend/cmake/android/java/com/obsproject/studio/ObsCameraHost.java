@@ -33,7 +33,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -97,10 +96,13 @@ public final class ObsCameraHost {
         final Consumer<String> analysisFailure;
         final Object lock = new Object();
 
-        Surface surface;
-        CameraDevice device;
-        CameraCaptureSession session;
-        float zoomRatio;
+        // Only the handler changes the second output or issues configuration requests.
+        SessionState peer;
+        long configuration;
+        volatile Surface surface;
+        volatile CameraDevice device;
+        volatile CameraCaptureSession session;
+        volatile float zoomRatio;
         volatile boolean closed = false;
         volatile int state = STARTING;
         volatile String error = "";
@@ -599,6 +601,19 @@ public final class ObsCameraHost {
 
         final SessionState owner = OWNERS.get(st.cameraId);
         if (owner != null) {
+            // A regular source and the private YUV reader can share one SDR device.
+            // Whichever arrived first keeps ownership if the extra stream is rejected.
+            if (!owner.closed && (owner.state == STARTING || owner.state == CAPTURING)
+                    && (owner.peer == null || owner.peer.closed)
+                    && (owner.analysisFailure == null) != (st.analysisFailure == null)) {
+                if (owner.highSpeed || st.highSpeed || owner.dynamicRange != DR_SDR || st.dynamicRange != DR_SDR) {
+                    rejectSharedOutput(st, "高速或 HDR 模式不支持共享前摄");
+                    return;
+                }
+                owner.peer = st;
+                reconfigure(owner, handler);
+                return;
+            }
             final SessionState waiting = PENDING.get(st.cameraId);
             if ((!owner.closed && (owner.state == STARTING || owner.state == CAPTURING))
                     || (waiting != null && !waiting.closed)) {
@@ -617,7 +632,11 @@ public final class ObsCameraHost {
 
     private static void releaseOwner(SessionState st, Handler handler) {
         if (!OWNERS.remove(st.cameraId, st)) return;
+        // The owner may have stopped while its peer still needs the camera.
+        SessionState survivor = st.peer;
+        st.peer = null;
         final SessionState next = PENDING.remove(st.cameraId);
+        if (survivor != null && !survivor.closed) startOnHandler(survivor, handler);
         if (next != null) startOnHandler(next, handler);
     }
 
@@ -631,20 +650,14 @@ public final class ObsCameraHost {
             st.manager.openCamera(st.cameraId, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice camera) {
-                    Surface targetSurface;
                     synchronized (st.lock) {
                         if (st.closed) {
                             safeCloseDevice(camera);
                             return;
                         }
                         st.device = camera;
-                        targetSurface = st.surface;
                     }
-                    if (targetSurface == null || !targetSurface.isValid()) {
-                        failSession(st, FAILURE_OUTPUT, "surface invalidated before configure");
-                        return;
-                    }
-                    configureSessionAsync(st, camera, targetSurface, handler);
+                    reconfigure(st, handler);
                 }
 
                 @Override
@@ -682,84 +695,109 @@ public final class ObsCameraHost {
         }
     }
 
-    private static void configureSessionAsync(SessionState st, CameraDevice device, Surface surface, Handler handler) {
-        final Executor executor = handler::post;
+    private static void rejectSharedOutput(SessionState peer, String message) {
+        if (peer.closed) return;
+        if (peer.analysisFailure == null) ObsFaceCapture.reportConflict();
+        failSession(peer, FAILURE_OUTPUT, message);
+    }
+
+    private static void reconfigure(SessionState owner, Handler handler) {
+        final CameraDevice device = owner.device;
+        if (owner.closed || device == null) return; // onOpened picks up pending changes.
+        final Surface surface = owner.surface;
+        if (surface == null || !surface.isValid()) {
+            failSession(owner, FAILURE_OUTPUT, "surface invalidated before configure");
+            return;
+        }
+        if (owner.peer != null && owner.peer.closed) owner.peer = null;
+        final SessionState peer = owner.peer;
+        final SessionState settings = peer != null && owner.analysisFailure != null ? peer : owner;
+        final Surface extra = peer == null ? null : peer.surface;
+        // Camera2 closes the previous session asynchronously. A delayed callback must
+        // never overwrite a newer session or cancel its streams.
+        final long generation = ++owner.configuration;
+        synchronized (owner.lock) {
+            if (owner.closed || owner.device != device) return;
+            if (owner.session != null) safeCloseSession(owner.session);
+            owner.session = null;
+        }
         try {
             final OutputConfiguration outCfg = new OutputConfiguration(surface);
-            if (Build.VERSION.SDK_INT >= 33 && !st.highSpeed && st.dynamicRange != DR_SDR) {
-                final long profile = (st.dynamicRange == DR_HDR10)
-                        ? DynamicRangeProfiles.HDR10
-                        : DynamicRangeProfiles.HLG10;
-                outCfg.setDynamicRangeProfile(profile);
+            if (Build.VERSION.SDK_INT >= 33 && !settings.highSpeed && settings.dynamicRange != DR_SDR) {
+                outCfg.setDynamicRangeProfile(settings.dynamicRange == DR_HDR10
+                        ? DynamicRangeProfiles.HDR10 : DynamicRangeProfiles.HLG10);
             }
-            final int sessionType = st.highSpeed
-                    ? SessionConfiguration.SESSION_HIGH_SPEED
-                    : SessionConfiguration.SESSION_REGULAR;
+            List<OutputConfiguration> outputs = new ArrayList<>();
+            outputs.add(outCfg);
+            if (peer != null) {
+                if (extra == null || !extra.isValid()) throw new IllegalArgumentException("invalid extra output");
+                outputs.add(new OutputConfiguration(extra));
+            }
             final SessionConfiguration sessCfg = new SessionConfiguration(
-                    sessionType,
-                    Collections.singletonList(outCfg),
-                    executor,
-                    new CameraCaptureSession.StateCallback() {
+                    settings.highSpeed ? SessionConfiguration.SESSION_HIGH_SPEED : SessionConfiguration.SESSION_REGULAR,
+                    outputs, handler::post, new CameraCaptureSession.StateCallback() {
                         @Override
                         public void onConfigured(CameraCaptureSession session) {
-                            if (st.highSpeed && !(session instanceof CameraConstrainedHighSpeedCaptureSession)) {
-                                safeCloseSession(session);
-                                failSession(st, FAILURE_OUTPUT, "session is not CameraConstrainedHighSpeedCaptureSession");
-                                return;
-                            }
-                            CameraDevice dev;
-                            Surface surf;
-                            synchronized (st.lock) {
-                                if (st.closed || st.device != device) {
+                            synchronized (owner.lock) {
+                                if (owner.closed || owner.device != device || owner.configuration != generation) {
                                     safeCloseSession(session);
                                     return;
                                 }
-                                st.session = session;
-                                dev = st.device;
-                                surf = st.surface;
-                            }
-                            if (dev == null || surf == null || !surf.isValid()) {
-                                failSession(st, FAILURE_OUTPUT, "device/surface gone before repeating request");
-                                return;
+                                owner.session = session;
                             }
                             try {
-                                submitRepeating(st, session, dev, surf, handler);
-                                synchronized (st.lock) {
-                                    if (st.closed || st.session != session) return;
-                                    publishStateLocked(st, CAPTURING);
+                                if (settings.highSpeed && !(session instanceof CameraConstrainedHighSpeedCaptureSession))
+                                    throw new IllegalArgumentException("not a constrained high-speed session");
+                                submitRepeating(owner, session, device, surface, handler);
+                                synchronized (owner.lock) {
+                                    if (owner.closed || owner.session != session) return;
+                                    publishStateLocked(owner, CAPTURING);
                                 }
-                                Log.i(TAG, "session#" + st.id + (st.highSpeed ? " high-speed" : " regular")
-                                        + " capture started: camera=" + st.cameraId
-                                        + " fps=" + st.fpsLo + "-" + st.fpsHi
-                                        + " dr=" + dynamicRangeName(st.dynamicRange));
+                                if (peer != null) synchronized (peer.lock) {
+                                    publishStateLocked(peer, CAPTURING);
+                                }
+                                Log.i(TAG, "session#" + owner.id + " capture started: camera=" + owner.cameraId
+                                        + " outputs=" + outputs.size() + " fps=" + settings.fpsLo + "-" + settings.fpsHi
+                                        + " dr=" + dynamicRangeName(settings.dynamicRange));
                             } catch (CameraAccessException | RuntimeException e) {
-                                failSession(st, failureForRequest(e),
-                                        "repeating(" + st.fpsLo + "-" + st.fpsHi + ") threw: " + e.getMessage());
+                                configurationFailed(owner, generation, handler, failureForRequest(e),
+                                        "repeating request failed: " + e.getMessage());
                             }
                         }
 
                         @Override
                         public void onConfigureFailed(CameraCaptureSession session) {
                             safeCloseSession(session);
-                            failSession(st, FAILURE_OUTPUT,
-                                    (st.highSpeed ? "high-speed" : "regular") + " session configure failed");
+                            configurationFailed(owner, generation, handler, FAILURE_OUTPUT, "session configure failed");
                         }
                     });
-            if (!st.highSpeed && st.fpsIsSessionKey && st.fpsLo > 0 && st.fpsHi >= st.fpsLo) {
+            if (!settings.highSpeed && settings.fpsIsSessionKey && settings.fpsLo > 0 && settings.fpsHi >= settings.fpsLo) {
                 try {
                     final CaptureRequest.Builder sp = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
-                    sp.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(st.fpsLo, st.fpsHi));
+                    sp.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(settings.fpsLo, settings.fpsHi));
                     sessCfg.setSessionParameters(sp.build());
                 } catch (Throwable t) {
-                    Log.w(TAG, "session#" + st.id + " setSessionParameters failed: " + t.getMessage());
+                    Log.w(TAG, "session#" + owner.id + " setSessionParameters failed: " + t.getMessage());
                 }
             }
             device.createCaptureSession(sessCfg);
         } catch (CameraAccessException | RuntimeException e) {
-            failSession(st, failureForRequest(e),
-                    "createCaptureSession(" + (st.highSpeed ? "HIGH_SPEED" : "REGULAR")
-                            + ") threw: " + e.getMessage());
+            configurationFailed(owner, generation, handler, failureForRequest(e),
+                    "createCaptureSession threw: " + e.getMessage());
         }
+    }
+
+    private static void configurationFailed(SessionState owner, long generation, Handler handler,
+            int failure, String message) {
+        if (owner.closed || owner.device == null || generation != owner.configuration) return;
+        SessionState peer = owner.peer;
+        if (peer == null) {
+            failSession(owner, failure, message);
+            return;
+        }
+        owner.peer = null;
+        rejectSharedOutput(peer, "此相机模式不支持同时输出画面和面捕：" + message);
+        reconfigure(owner, handler);
     }
 
     private static int failureForRequest(Exception e) {
@@ -780,18 +818,20 @@ public final class ObsCameraHost {
 
     private static void submitRepeating(SessionState st, CameraCaptureSession session,
             CameraDevice dev, Surface surf, Handler handler) throws CameraAccessException {
-        final float zoom;
-        synchronized (st.lock) {
-            if (st.closed || st.session != session) {
-                return;
-            }
-            zoom = st.zoomRatio;
-        }
+        if (st.closed || st.session != session) return;
+        final SessionState peer = st.peer;
+        final SessionState settings = peer != null && st.analysisFailure != null ? peer : st;
+        final float zoom = settings.zoomRatio;
         final CaptureRequest.Builder builder = dev.createCaptureRequest(CameraDevice.TEMPLATE_RECORD);
         builder.addTarget(surf);
+        if (peer != null) {
+            Surface extra = peer.surface;
+            if (extra == null || !extra.isValid()) throw new IllegalArgumentException("extra surface gone");
+            builder.addTarget(extra);
+        }
         builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
-        if (st.fpsHi > 0 && st.fpsLo > 0) {
-            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(st.fpsLo, st.fpsHi));
+        if (settings.fpsHi > 0 && settings.fpsLo > 0) {
+            builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(settings.fpsLo, settings.fpsHi));
         }
         if (Build.VERSION.SDK_INT >= 30 && zoom > 0.0f) {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom);
@@ -828,28 +868,21 @@ public final class ObsCameraHost {
         if (st == null) {
             return;
         }
-        final CameraCaptureSession sess;
-        final CameraDevice dev;
-        final Surface surf;
-        synchronized (st.lock) {
-            if (st.closed) {
-                return;
+        st.zoomRatio = zoomRatio;
+        final Handler handler = ensureHandler();
+        handler.post(() -> {
+            SessionState owner = OWNERS.get(st.cameraId);
+            if (st.closed || owner == null || (owner != st && owner.peer != st)) return;
+            CameraCaptureSession session = owner.session;
+            CameraDevice device = owner.device;
+            Surface surface = owner.surface;
+            if (session == null || device == null || surface == null || !surface.isValid()) return;
+            try {
+                submitRepeating(owner, session, device, surface, handler);
+            } catch (CameraAccessException | RuntimeException e) {
+                Log.w(TAG, "session#" + st.id + " setZoomRatio(" + zoomRatio + ") failed: " + e.getMessage());
             }
-            st.zoomRatio = zoomRatio;
-            sess = st.session;
-            dev = st.device;
-            surf = st.surface;
-        }
-        if (sess != null && dev != null && surf != null && surf.isValid()) {
-            final Handler handler = ensureHandler();
-            handler.post(() -> {
-                try {
-                    submitRepeating(st, sess, dev, surf, handler);
-                } catch (Throwable t) {
-                    Log.w(TAG, "session#" + st.id + " setZoomRatio(" + zoomRatio + ") failed: " + t.getMessage());
-                }
-            });
-        }
+        });
     }
 
     /**
@@ -895,7 +928,15 @@ public final class ObsCameraHost {
             } catch (Throwable ignored) {
             }
         }
-        ensureHandler().post(() -> PENDING.remove(st.cameraId, st));
+        final Handler handler = ensureHandler();
+        handler.post(() -> {
+            PENDING.remove(st.cameraId, st);
+            SessionState owner = OWNERS.get(st.cameraId);
+            if (owner != null && owner.peer == st) {
+                owner.peer = null;
+                reconfigure(owner, handler);
+            }
+        });
         Log.i(TAG, "session#" + sessionId + " capture stopped (" + (reason != null ? reason : "") + ")");
     }
 

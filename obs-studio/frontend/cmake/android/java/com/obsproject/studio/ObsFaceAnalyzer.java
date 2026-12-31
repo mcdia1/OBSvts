@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class ObsFaceAnalyzer implements AutoCloseable {
+    private static final String TASK_ASSET = "face_landmarker.task";
     private static volatile ObsFaceAnalyzer current;
     private static volatile String model;
     private static volatile boolean calibrating, useGpu;
@@ -61,7 +62,7 @@ public final class ObsFaceAnalyzer implements AutoCloseable {
         ObsFaceAnalyzer a = current;
         if (a == null || !a.active()) return "";
         if (a.failure != null) return a.failure;
-        if (a.lastResult < 0) return "等待人脸";
+        if (a.lastResult < 0) return a.state.isEmpty() ? "等待人脸检测" : a.state;
         return SystemClock.elapsedRealtime()-a.lastResult > 800 ? "已丢失人脸，等待恢复" : a.state;
     }
 
@@ -71,21 +72,27 @@ public final class ObsFaceAnalyzer implements AutoCloseable {
         prefs = app.getSharedPreferences("face-calibration-v1", Context.MODE_PRIVATE);
         signals = new FaceSignals(calibrating, prefs.getString(key, null));
         File root = app.getExternalFilesDir(null);
-        if (root == null) throw new IOException("外部存储不可用");
-        File task = new File(root, "face_landmarker.task");
-        if (!task.isFile() || task.length() == 0 || task.length() > 64L*1024*1024)
-            throw new IOException("请离线放入有效的 " + task);
-        try (FileInputStream input = new FileInputStream(task)) {
-            ByteBuffer data = input.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, task.length());
-            BaseOptions base = BaseOptions.builder().setModelAssetBuffer(data)
-                .setDelegate(useGpu ? Delegate.GPU : Delegate.CPU).build();
-            landmarker = FaceLandmarker.createFromOptions(app, FaceLandmarker.FaceLandmarkerOptions.builder()
-                .setBaseOptions(base).setNumFaces(1).setRunningMode(RunningMode.LIVE_STREAM)
-                .setOutputFaceBlendshapes(true).setOutputFacialTransformationMatrixes(true)
-                .setResultListener(this::onResult)
-                .setErrorListener(e -> failure = "面捕推理异常，请返回 OBS 重试")
-                .build());
+        File task = root == null ? null : new File(root, TASK_ASSET);
+        BaseOptions.Builder options = BaseOptions.builder().setDelegate(useGpu ? Delegate.GPU : Delegate.CPU);
+        if (task != null && task.isFile()) {
+            long size = task.length();
+            if (size == 0 || size > 64L*1024*1024)
+                throw new IOException("请更换或移除无效的 " + task);
+            try (FileInputStream input = new FileInputStream(task)) {
+                options.setModelAssetBuffer(input.getChannel().map(FileChannel.MapMode.READ_ONLY, 0, size));
+            }
+        } else {
+            options.setModelAssetPath(TASK_ASSET);
         }
+        landmarker = FaceLandmarker.createFromOptions(app, FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(options.build()).setNumFaces(1).setRunningMode(RunningMode.LIVE_STREAM)
+            .setOutputFaceBlendshapes(true).setOutputFacialTransformationMatrixes(true)
+            .setResultListener(this::onResult)
+            .setErrorListener(e -> {
+                Log.w("OBS-face", "FaceLandmarker inference failed", e);
+                failure = "面捕推理异常，请返回 OBS 重试";
+            })
+            .build());
         current = this;
     }
 
@@ -98,11 +105,18 @@ public final class ObsFaceAnalyzer implements AutoCloseable {
 
     private void onResult(FaceLandmarkerResult result, MPImage output) {
         try {
-            if (!active() || result.timestampMs() != submitted || result.timestampMs() <= lastResult
-                || result.faceLandmarks().isEmpty() || result.faceLandmarks().get(0).size() < 478
+            if (!active() || result.timestampMs() != submitted || result.timestampMs() <= lastResult) return;
+            if (result.faceLandmarks().isEmpty()) {
+                state = "未检测到人脸，请正对前摄";
+                return;
+            }
+            if (result.faceLandmarks().get(0).size() < 478
                 || !result.faceBlendshapes().isPresent() || result.faceBlendshapes().get().isEmpty()
                 || !result.facialTransformationMatrixes().isPresent()
-                || result.facialTransformationMatrixes().get().isEmpty()) return;
+                || result.facialTransformationMatrixes().get().isEmpty()) {
+                failure = "面捕模型缺少关键点、表情或姿态数据";
+                return;
+            }
             float[] m = result.facialTransformationMatrixes().get().get(0);
             if (m.length != 16) return;
             // Column-major transform. Camera2 buffers are not selfie-mirrored.
@@ -126,7 +140,10 @@ public final class ObsFaceAnalyzer implements AutoCloseable {
             for (int i = 0; i < 2; i++)
                 v[7+i] = .5f*(gaze(p,468,33,133,i==0)+gaze(p,473,362,263,i==0));
             long now = SystemClock.elapsedRealtime();
-            if (now - submitted > 300) return;
+            if (now - submitted > 300) {
+                state = "面捕推理延迟过高";
+                return;
+            }
             String save = signals.accept(submitted, v);
             if (save != null && active()) prefs.edit().putString(key, save).apply();
             state = signals.status();

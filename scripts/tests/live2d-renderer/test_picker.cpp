@@ -7,6 +7,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QThread>
+#include <QSpinBox>
+#include <QCheckBox>
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QDialog>
@@ -30,6 +32,8 @@ QString filesDir()
 {
 	return root;
 }
+bool cameraAuthorized() { return true; }
+void setCaptureRecording(bool) {}
 bool capturing()
 {
 	return false;
@@ -208,6 +212,10 @@ int main(int argc, char **argv)
 				return;
 			}
 			assert(!apply->isEnabled() && !get("添加到当前场景")->isEnabled());
+			auto *size = modal->findChild<QSpinBox *>("live2dRenderSize");
+			assert(size && size->value() == 1920 && size->minimum() == 256 && size->maximum() == 4096);
+			assert(modal->findChild<QCheckBox *>("live2dAutoTrack")->isChecked());
+			size->setValue(1567);
 			get("透明测试图")->click();
 			phase++;
 		} else if (phase == 1 && apply->isEnabled()) {
@@ -220,6 +228,7 @@ int main(int argc, char **argv)
 			get("返回")->click();
 			phase++;
 		} else if (phase == 2) {
+			assert(modal->findChild<QSpinBox *>("live2dRenderSize")->value() == 1567);
 			get("透明测试图")->click();
 			phase++;
 		} else if (phase == 3 && apply->isEnabled()) {

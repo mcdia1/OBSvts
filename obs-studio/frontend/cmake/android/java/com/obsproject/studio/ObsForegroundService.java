@@ -139,6 +139,7 @@ public final class ObsForegroundService extends Service {
 
     // The native source watchdog does not own or enumerate the private analysis stream.
     private static volatile long faceSession;
+    private boolean stopping;
     private static volatile boolean cameraSourceActive;
     private static volatile boolean microphoneSourceActive;
 
@@ -158,10 +159,11 @@ public final class ObsForegroundService extends Service {
     }
 
     static synchronized boolean acquireFaceForeground(Context app, long session) {
-        if (!appInForeground || !appIsForeground() || faceSession != 0)
+        if (!appInForeground || !appIsForeground() || ObsFaceCapture.sessionId() != session)
             return false;
+        // A retiring worker may still own the lease. Its release is guarded by id.
         faceSession = session;
-        if (instance != null) {
+        if (instance != null && !instance.stopping) {
             retypeIfNeeded();
             return true;
         }
@@ -554,8 +556,9 @@ public final class ObsForegroundService extends Service {
             return false;
         }
         try {
-            ctx.getApplicationContext().stopService(new Intent(ctx.getApplicationContext(),
-                                                               ObsForegroundService.class));
+            boolean stopped = ctx.getApplicationContext().stopService(
+                    new Intent(ctx.getApplicationContext(), ObsForegroundService.class));
+            if (stopped && instance != null) instance.stopping = true;
             Log.i(TAG, "stopService #" + stopRequests);
             return true;
         } catch (Throwable t) {
@@ -720,12 +723,17 @@ public final class ObsForegroundService extends Service {
     @Override
     public void onDestroy() {
         destroyedCount++;
-        ObsFaceCapture.stop();
-        startPending = false;
+        synchronized (ObsForegroundService.class) {
+            // A new start may already be pending while Android destroys the old service.
+            if (!stopping) {
+                ObsFaceCapture.stop();
+                startPending = false;
+            }
+            if (instance == this) instance = null;
+        }
         releaseWakeLock();
         if (nm != null)
             nm.cancel(NOTIF_ID);
-        instance = null;
         Log.i(TAG, "onDestroy #" + destroyedCount + " " + describe());
         super.onDestroy();
     }

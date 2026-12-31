@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 namespace live2d {
 namespace {
@@ -220,6 +221,17 @@ public:
 		{
 			GLState restore;
 			side = int(gs_texture_get_width(target));
+			if (side != int(gs_texture_get_height(target)) || side < minRenderSize || side > maxRenderSize)
+				return QStringLiteral("人物渲染目标尺寸无效");
+			GLint minor = 0;
+			glGetIntegerv(GL_MINOR_VERSION, &minor);
+			if (minor < 1)
+				return QStringLiteral("核验纹理需要 OpenGL ES 3.1");
+			GLint limit = 0, viewport[2] = {};
+			glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+			glGetIntegerv(GL_MAX_VIEWPORT_DIMS, viewport);
+			if (side > std::min({limit, viewport[0], viewport[1]}))
+				return QStringLiteral("GPU 不支持 %1 × %1 渲染，请降低边长").arg(side);
 #ifdef OBS_CUBISM_OFFSCREEN_MANAGER
 			CreateRenderer(side, side);
 #else
@@ -229,12 +241,31 @@ public:
 			if (!renderer) {
 				return QStringLiteral("Cubism GLES 初始化失败");
 			}
+			// The default 256 px mask atlas blurs clipped details at HD sizes.
+			// Allocate only for mask types actually used by this model.
+#ifdef OBS_CUBISM_OFFSCREEN_MANAGER
+			if (_model->IsUsingMasking())
+				renderer->SetDrawableClippingMaskBufferSize(side, side);
+			if (_model->IsUsingMaskingForOffscreen())
+				renderer->SetOffscreenClippingMaskBufferSize(side, side);
+#else
+			if (_model->IsUsingMasking())
+				renderer->SetClippingMaskBufferSize(side, side);
+#endif
 			renderer->IsPremultipliedAlpha(true);
 			renderer->SetMvpMatrix(_modelMatrix);
 			auto handle = static_cast<GLuint *>(gs_texture_get_obj(target));
 			if (!handle || !*handle) {
 				return QStringLiteral("需要 OBS OpenGL ES 后端");
 			}
+			glBindTexture(GL_TEXTURE_2D, *handle);
+			GLint width = 0, height = 0;
+			glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+			glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+			if (width != side || height != side)
+				return QStringLiteral("人物纹理实际尺寸 %1 × %2 与渲染边长 %3 不符")
+					.arg(width).arg(height).arg(side);
+			blog(LOG_INFO, "[Live2D] GLES target=%dx%d", width, height);
 			glGenFramebuffers(1, &fbo);
 			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *handle, 0);
@@ -265,7 +296,8 @@ public:
 	void configure(const QStringList &bindings, int expression) override
 	{
 		for (size_t i = 0; i < mapping.size(); ++i) {
-			mapping[i] = ids.indexOf(bindings.value(i, channels[i]));
+			const auto id = parameterBinding(ids, bindings, int(i));
+			mapping[i] = id.isEmpty() ? -1 : ids.indexOf(id);
 		}
 		_expressionManager->StopAllMotions();
 		if (expression > 0 && expression <= expressions.size()) {
@@ -335,7 +367,7 @@ public:
 		for (qsizetype i = 3; i < raw.sizeInBytes(); i += 4) {
 			if (raw.constBits()[i]) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
-				*first = raw.flipped(Qt::Vertical);
+				*first = std::move(raw).flipped(Qt::Vertical);
 #else
 				*first = raw.mirrored();
 #endif

@@ -43,6 +43,19 @@ qint64 sessionId()
 	return QJniObject::callStaticMethod<jlong>(capture, "sessionId", "()J");
 }
 
+bool cameraAuthorized()
+{
+	auto ctx = obsAndroidAppContext();
+	return ctx.isValid() &&
+	       QJniObject::callStaticMethod<jboolean>("com/obsproject/studio/ObsPermissionHost", "hasCameraPermission",
+						      "(Landroid/content/Context;)Z", ctx.object());
+}
+
+void setCaptureRecording(bool projected)
+{
+	QJniObject::callStaticMethod<void>(capture, "setRecording", "(Z)V", jboolean(projected));
+}
+
 bool capturing()
 {
 	return QJniObject::callStaticMethod<jboolean>(capture, "isActive", "()Z");

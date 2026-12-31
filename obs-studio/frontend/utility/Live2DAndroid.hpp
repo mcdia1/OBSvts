@@ -11,6 +11,8 @@ QString filesDir();
 qint64 textureBudget();
 QString captureStatus();
 bool capturing();
+bool cameraAuthorized();
+void setCaptureRecording(bool projected);
 qint64 sessionId();
 bool startCapture(bool diagnostic, bool balanced, bool gpu, const QString &model, bool calibration);
 void stopCapture();

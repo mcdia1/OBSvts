@@ -288,10 +288,6 @@ void OBSBasic::StopRecording()
 	SaveProject();
 
 	if (RecordingActive()) {
-#ifdef __ANDROID__
-		if (live2d::recordingWithFace())
-			live2d::stopCapture();
-#endif
 		outputHandler->StopRecording(recordingStopping);
 	}
 

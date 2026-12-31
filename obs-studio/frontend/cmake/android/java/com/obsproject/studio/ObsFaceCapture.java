@@ -29,12 +29,16 @@ public final class ObsFaceCapture {
     private static volatile ObsFaceCapture current;
     private static volatile String lastError = "";
     private static long generation;
+    // Reuse the queue during immediate model/calibration changes. Cleanup of the old
+    // reader and delegate must finish before a replacement opens the same lens.
+    private static HandlerThread thread;
+    private static int workerUsers;
 
     private final long id = ++generation;
     private final Context app;
     private final boolean diagnostic;
     private final int width, height, fps;
-    private final HandlerThread thread = new HandlerThread("ObsFaceAnalysis");
+    private volatile boolean recording;
     private final Handler worker;
     private final DisplayManager displays;
     private volatile String progress = "正在启动前台相机服务";
@@ -54,7 +58,10 @@ public final class ObsFaceCapture {
         height = balanced ? 480 : 240;
         fps = balanced ? 20 : 15;
         displays = app.getSystemService(DisplayManager.class);
-        thread.start();
+        if (workerUsers++ == 0) {
+            thread = new HandlerThread("ObsFaceAnalysis");
+            thread.start();
+        }
         worker = new Handler(thread.getLooper());
     }
 
@@ -109,9 +116,14 @@ public final class ObsFaceCapture {
         return session != null && session.diagnostic;
     }
 
+    public static void setRecording(boolean enabled) {
+        ObsFaceCapture session = current;
+        if (session != null && !session.diagnostic) session.recording = enabled;
+    }
+
     static void projectionEnded() {
         ObsFaceCapture session = current;
-        if (session != null && !session.diagnostic) session.finish("屏幕捕获已结束");
+        if (session != null && session.recording) session.finish("屏幕捕获已结束");
     }
 
     static void visibilityChanged(boolean active) {
@@ -126,7 +138,7 @@ public final class ObsFaceCapture {
         if (session != null && !session.conflictReported) {
             // Called only on ObsCameraHost's owner queue. Avoid repeated notices on native retries.
             session.conflictReported = true;
-            ObsForegroundService.postBackgroundAlert(session.app, "OBS", "前摄正在用于面捕，请先停止面捕再启用该相机源");
+            ObsForegroundService.postBackgroundAlert(session.app, "OBS", "该摄像头模式无法与面捕共享，请尝试普通 SDR 模式或停止面捕");
         }
     }
 
@@ -245,20 +257,27 @@ public final class ObsFaceCapture {
             if (current != this) return;
             lastError = reason;
             current = null; // Invalidate late inference results before scheduling any resource release.
+            worker.postAtFrontOfQueue(() -> cleanup(reason));
         }
-        worker.postAtFrontOfQueue(() -> {
-            // Always release both resources, even if Camera2 fails during teardown.
-            try (ObsFaceAnalyzer engine = analyzer; ImageReader images = reader) {
-                ObsCameraHost.stop(cameraId, "face analysis");
-            } catch (Exception | LinkageError e) {
-                Log.w(TAG, "analysis cleanup failed", e);
-            } finally {
-                thread.quit();
+    }
+
+    private void cleanup(String reason) {
+        // Always release both resources, even if Camera2 fails during teardown.
+        try (ObsFaceAnalyzer engine = analyzer; ImageReader images = reader) {
+            ObsCameraHost.stop(cameraId, "face analysis");
+        } catch (Exception | LinkageError e) {
+            Log.w(TAG, "analysis cleanup failed", e);
+        } finally {
+            synchronized (ObsForegroundService.class) {
+                if (--workerUsers == 0) {
+                    thread.quit();
+                    thread = null;
+                }
                 ObsForegroundService.releaseFaceForeground(app, id);
             }
-            Log.i(TAG, "stop session=" + id + " frames=" + frames + " sensorNs=" + sensorNs + " reason=" + reason);
-            if (!reason.isEmpty() && !ObsForegroundService.isAppInForeground())
-                ObsForegroundService.postBackgroundAlert(app, "OBS", reason);
-        });
+        }
+        Log.i(TAG, "stop session=" + id + " frames=" + frames + " sensorNs=" + sensorNs + " reason=" + reason);
+        if (!reason.isEmpty() && !ObsForegroundService.isAppInForeground())
+            ObsForegroundService.postBackgroundAlert(app, "OBS", reason);
     }
 }

@@ -171,9 +171,13 @@ unsigned newRequest()
 	return id;
 }
 
-Preview prepare(unsigned request, const Model &model, bool marker, bool balanced)
+Preview prepare(unsigned request, const Model &model, bool marker, bool balanced, int renderSize)
 {
 	Preview out;
+	if (renderSize < minRenderSize || renderSize > maxRenderSize) {
+		out.error = QStringLiteral("渲染边长须在 %1 至 %2 像素之间").arg(minRenderSize).arg(maxRenderSize);
+		return out;
+	}
 	if (!marker && !model.valid()) {
 		out.error = model.errors.join('\n');
 		return out;
@@ -184,16 +188,16 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 #ifdef __ANDROID__
 	if (!marker && cubismAvailable()) {
 		const auto budget = textureBudget();
-		const auto bytes = model.textureBytes();
+		// In addition to the source PNGs, account for the active target and preview readback.
+		const auto bytes = model.textureBytes() + qint64(renderSize) * renderSize * 4 * 2;
 		if (budget >= 0 && bytes > budget) {
-			out.error = QStringLiteral("内存不足，贴图需 %1 MiB，可用约 %2 MiB。请关闭其他应用或使用较小贴图。")
+			out.error = QStringLiteral("内存不足，贴图与渲染至少需 %1 MiB，可用约 %2 MiB。请关闭其他应用或使用较小贴图。")
 					    .arg((bytes + 1048575) / 1048576)
 					    .arg(budget / 1048576);
 			return out;
 		}
 	}
 #endif
-	const int size = balanced ? canvas : 512;
 	Graphics lock;
 	if (request != generation) {
 		return out;
@@ -203,13 +207,13 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 	next->marker = marker;
 	next->fps = balanced ? 30 : 24;
 	if (marker) {
-		out.image = testPattern(size);
+		out.image = testPattern(renderSize);
 		if (out.image.isNull()) {
 			out.error = QStringLiteral("测试图内存不足");
 			return out;
 		}
 		const uint8_t *data = out.image.constBits();
-		next->texture = gs_texture_create(size, size, GS_RGBA, 1, &data, 0);
+		next->texture = gs_texture_create(renderSize, renderSize, GS_RGBA, 1, &data, 0);
 	} else {
 		const auto *api = cubism();
 		if (!api) {
@@ -217,7 +221,8 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 			return out;
 		}
 		// Cubism already emits premultiplied display-space RGBA. Avoid a second sRGB encode.
-		next->texture = gs_texture_create(size, size, GS_RGBA_UNORM, 1, nullptr, GS_RENDER_TARGET);
+		next->texture = gs_texture_create(renderSize, renderSize, GS_RGBA_UNORM, 1, nullptr,
+						  GS_RENDER_TARGET);
 		if (next->texture) {
 			next->rig = api->load(model, next->texture, out);
 			if (!next->rig || out.image.isNull()) {
@@ -226,7 +231,7 @@ Preview prepare(unsigned request, const Model &model, bool marker, bool balanced
 		}
 	}
 	if (!next->texture) {
-		out.error = QStringLiteral("无法分配人物纹理，请检查 GPU 内存");
+		out.error = QStringLiteral("无法分配 %1 × %1 人物纹理，请降低渲染分辨率").arg(renderSize);
 		out.image = {};
 	} else if (request == generation) {
 		candidate = std::move(next);

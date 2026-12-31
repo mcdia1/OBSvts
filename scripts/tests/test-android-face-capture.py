@@ -99,8 +99,8 @@ class ObsForegroundService {
     static boolean visible=true;
     static long owner;
     static boolean isAppInForeground(){return visible;}
-    static boolean acquireFaceForeground(Context ctx,long id){assert owner==0; owner=id; return true;}
-    static void releaseFaceForeground(Context ctx,long id){assert owner==id; owner=0;}
+    static boolean acquireFaceForeground(Context ctx,long id){assert ObsFaceCapture.sessionId()==id; owner=id; return true;}
+    static void releaseFaceForeground(Context ctx,long id){if(owner==id) owner=0;}
     static void postBackgroundAlert(Context ctx,String title,String text){}
 }
 class ObsCameraHost {
@@ -175,13 +175,23 @@ class Test {
         assert ImageReader.instance.send().closed;
         assert ObsFaceAnalyzer.analyzed==2;
         ObsFaceCapture.projectionEnded();
+        assert ObsFaceCapture.isActive();
+        ObsFaceCapture.setRecording(true);
+        ObsFaceCapture.setRecording(false);
+        ObsFaceCapture.projectionEnded();
+        assert ObsFaceCapture.isActive();
+        ObsFaceCapture.setRecording(true);
+        ObsFaceCapture.projectionEnded();
         assert ObsFaceCapture.sessionId()==0;
-        Handler.flush();
-        assert ObsCameraHost.closes==2 && ObsFaceAnalyzer.closed==1;
-
+        // Start the next model before the old worker has released the reader or lease.
         assert ObsFaceCapture.start(activity,false,false);
         ObsFaceCapture.foregroundChanged(ObsFaceCapture.sessionId(),true,"camera");
         Handler.flush();
+        assert ObsCameraHost.closes==2 && ObsFaceAnalyzer.closed==1;
+        assert ObsForegroundService.owner==ObsFaceCapture.sessionId();
+        assert ImageReader.instance.getWidth()==320;
+        ObsFaceCapture.projectionEnded();
+        assert ObsFaceCapture.isActive();
         ObsCameraHost.error.accept("camera busy");
         Handler.flush();
         assert !ObsFaceCapture.isActive() && ObsFaceCapture.status().contains("camera busy");
